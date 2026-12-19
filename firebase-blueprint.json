@@ -1,0 +1,164 @@
+{
+  "entities": {
+    "SyncSpace": {
+      "title": "SyncSpace",
+      "description": "A zero-login collaborative or multi-device task workspace addressed by a high-entropy capability key.",
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "type": "string",
+          "minLength": 29,
+          "maxLength": 53,
+          "pattern": "^vela_[a-zA-Z0-9_-]{24,48}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "themeId": {
+          "type": "string",
+          "enum": ["aurora", "glacier", "obsidian", "quartz", "ocean", "rose"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["spaceId", "title", "themeId", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "A single task item inside a sync space with priority, category, subtasks, and ordering.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["todo", "in_progress", "done"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low"]
+        },
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "order": {
+          "type": "number"
+        },
+        "subtasks": {
+          "type": "array"
+        },
+        "recurrence": {
+          "type": "string",
+          "enum": ["none", "daily", "weekdays", "weekly", "monthly"]
+        },
+        "reminderAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "tags": {
+          "type": "array"
+        },
+        "completedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "notes",
+        "status",
+        "priority",
+        "categoryId",
+        "dueDate",
+        "order",
+        "subtasks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "A user-defined task category within a sync space.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "color", "order", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/syncSpaces/{spaceId}": {
+      "schema": { "$ref": "#/entities/SyncSpace" },
+      "description": "Capability-keyed sync space metadata without requiring account sign-up."
+    },
+    "/syncSpaces/{spaceId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Tasks belonging to the parent sync space."
+    },
+    "/syncSpaces/{spaceId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Categories belonging to the parent sync space."
+    }
+  }
+}

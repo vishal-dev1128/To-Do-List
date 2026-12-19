@@ -1,0 +1,186 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSpaceId(spaceId) {
+      return spaceId is string && spaceId.size() >= 29 && spaceId.size() <= 53 && spaceId.matches('^vela_[a-zA-Z0-9_\\-]{24,48}$');
+    }
+
+    function parentSpaceExists(spaceId) {
+      return exists(/databases/$(database)/documents/syncSpaces/$(spaceId));
+    }
+
+    function isValidThemeId(themeId) {
+      return themeId in ['aurora', 'glacier', 'obsidian', 'quartz', 'ocean', 'rose'];
+    }
+
+    function isValidStatus(status) {
+      return status in ['todo', 'in_progress', 'done'];
+    }
+
+    function isValidPriority(priority) {
+      return priority in ['urgent', 'high', 'medium', 'low'];
+    }
+
+    function isValidColor(color) {
+      return color is string && color.size() == 7 && color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidSubtaskEntry(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'title', 'completed'])
+        && item.keys().hasOnly(['id', 'title', 'completed'])
+        && isValidId(item.id)
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 200
+        && item.completed is bool;
+    }
+
+    function isValidSubtasks(subtasks) {
+      return subtasks is list
+        && subtasks.size() <= 50
+        && (subtasks.size() == 0 || isValidSubtaskEntry(subtasks[0]));
+    }
+
+    function isValidSyncSpace(data, spaceId) {
+      return data.keys().hasAll(['spaceId', 'title', 'themeId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['spaceId', 'title', 'themeId', 'createdAt', 'updatedAt'])
+        && data.spaceId is string && data.spaceId == spaceId
+        && isValidSpaceId(data.spaceId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 60
+        && isValidThemeId(data.themeId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecurrence(rule) {
+      return rule in ['none', 'daily', 'weekdays', 'weekly', 'monthly'];
+    }
+
+    function isValidTags(tags) {
+      return tags is list
+        && tags.size() <= 8
+        && (tags.size() == 0 || (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 24));
+    }
+
+    function isValidTask(data, taskId) {
+      return data.keys().hasAll([
+          'id', 'title', 'notes', 'status', 'priority',
+          'categoryId', 'dueDate', 'order', 'subtasks',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'notes', 'status', 'priority',
+          'categoryId', 'dueDate', 'order', 'subtasks',
+          'recurrence', 'reminderAt', 'tags', 'completedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == taskId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.notes is string && data.notes.size() <= 4000
+        && isValidStatus(data.status)
+        && isValidPriority(data.priority)
+        && isValidId(data.categoryId)
+        && data.dueDate is string && data.dueDate.size() <= 32
+        && data.order is number && data.order >= -1000000 && data.order <= 1000000
+        && isValidSubtasks(data.subtasks)
+        && (!('recurrence' in data) || isValidRecurrence(data.recurrence))
+        && (!('reminderAt' in data) || (data.reminderAt is string && data.reminderAt.size() <= 32))
+        && (!('tags' in data) || isValidTags(data.tags))
+        && (!('completedAt' in data) || data.completedAt == null || data.completedAt is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, categoryId) {
+      return data.keys().hasAll(['id', 'name', 'color', 'order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'color', 'order', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == categoryId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && isValidColor(data.color)
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /syncSpaces/{spaceId} {
+      // Capability-key access only: enumeration is strictly forbidden
+      allow list: if false;
+      allow get: if isValidSpaceId(spaceId);
+      allow create: if isValidSpaceId(spaceId)
+        && isValidSyncSpace(incoming(), spaceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidSpaceId(spaceId)
+        && isValidSyncSpace(incoming(), spaceId)
+        && incoming().spaceId == existing().spaceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'themeId', 'updatedAt']);
+      allow delete: if isValidSpaceId(spaceId);
+
+      match /tasks/{taskId} {
+        allow list: if isValidSpaceId(spaceId) && parentSpaceExists(spaceId);
+        allow get: if isValidSpaceId(spaceId) && isValidId(taskId) && parentSpaceExists(spaceId);
+        allow create: if isValidSpaceId(spaceId)
+          && isValidId(taskId)
+          && isValidTask(incoming(), taskId)
+          && parentSpaceExists(spaceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidSpaceId(spaceId)
+          && isValidId(taskId)
+          && isValidTask(incoming(), taskId)
+          && parentSpaceExists(spaceId)
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'notes', 'status', 'priority',
+            'categoryId', 'dueDate', 'order', 'subtasks',
+            'recurrence', 'reminderAt', 'tags', 'completedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidSpaceId(spaceId) && isValidId(taskId) && parentSpaceExists(spaceId);
+      }
+
+      match /categories/{categoryId} {
+        allow list: if isValidSpaceId(spaceId) && parentSpaceExists(spaceId);
+        allow get: if isValidSpaceId(spaceId) && isValidId(categoryId) && parentSpaceExists(spaceId);
+        allow create: if isValidSpaceId(spaceId)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), categoryId)
+          && parentSpaceExists(spaceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidSpaceId(spaceId)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), categoryId)
+          && parentSpaceExists(spaceId)
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'color', 'order', 'updatedAt'
+          ]);
+        allow delete: if isValidSpaceId(spaceId) && isValidId(categoryId) && parentSpaceExists(spaceId);
+      }
+    }
+  }
+}

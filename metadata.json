@@ -1,0 +1,6 @@
+{
+  "name": "Vela",
+  "description": "A Liquid Glass to-do list with offline support, multi-device cloud sync without login, drag-and-drop workflows, subtasks, sound effects, and haptic feedback.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

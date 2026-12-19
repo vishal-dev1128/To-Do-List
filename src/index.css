@@ -1,0 +1,416 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Manrope', system-ui, -apple-system, sans-serif;
+    --font-body: 'Manrope', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Default: Obsidian Black (Pure Dark Glass) */
+    --bg-canvas: #050505;
+    --bg-elevated: rgba(14, 14, 16, 0.72);
+    --bg-glass: rgba(20, 20, 22, 0.56);
+    --bg-glass-strong: rgba(12, 12, 14, 0.82);
+    --bg-glass-hover: rgba(34, 34, 38, 0.74);
+    --bg-input: rgba(10, 10, 12, 0.72);
+
+    --border-glass: rgba(255, 255, 255, 0.09);
+    --border-glass-strong: rgba(255, 255, 255, 0.17);
+    --border-rim: rgba(255, 255, 255, 0.22);
+    --glass-inner-glow: rgba(255, 255, 255, 0.06);
+    --glass-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.88);
+
+    --text-primary: #ffffff;
+    --text-secondary: #b8b8c0;
+    --text-muted: #7c7c86;
+
+    --accent: #ffffff;
+    --accent-strong: #f4f4f5;
+    --accent-contrast: #050505;
+    --accent-soft: rgba(255, 255, 255, 0.10);
+    --accent-ring: rgba(255, 255, 255, 0.34);
+
+    /* Subtle architectural light pools (no loud neon blobs) */
+    --orb-1: rgba(255, 255, 255, 0.075);
+    --orb-2: rgba(212, 212, 216, 0.045);
+    --orb-3: rgba(161, 161, 170, 0.035);
+
+    --grain-opacity: 0.032;
+    --glass-blur: 28px;
+    --glass-sat: 140%;
+  }
+
+  /* Obsidian Black (Explicit selector alias) */
+  [data-theme='obsidian'] {
+    --bg-canvas: #050505;
+    --bg-elevated: rgba(14, 14, 16, 0.72);
+    --bg-glass: rgba(20, 20, 22, 0.56);
+    --bg-glass-strong: rgba(12, 12, 14, 0.82);
+    --bg-glass-hover: rgba(34, 34, 38, 0.74);
+    --bg-input: rgba(10, 10, 12, 0.72);
+
+    --border-glass: rgba(255, 255, 255, 0.09);
+    --border-glass-strong: rgba(255, 255, 255, 0.17);
+    --border-rim: rgba(255, 255, 255, 0.22);
+    --glass-inner-glow: rgba(255, 255, 255, 0.06);
+    --glass-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.88);
+
+    --text-primary: #ffffff;
+    --text-secondary: #b8b8c0;
+    --text-muted: #7c7c86;
+
+    --accent: #ffffff;
+    --accent-strong: #f4f4f5;
+    --accent-contrast: #050505;
+    --accent-soft: rgba(255, 255, 255, 0.10);
+    --accent-ring: rgba(255, 255, 255, 0.34);
+
+    --orb-1: rgba(255, 255, 255, 0.075);
+    --orb-2: rgba(212, 212, 216, 0.045);
+    --orb-3: rgba(161, 161, 170, 0.035);
+    --grain-opacity: 0.032;
+  }
+
+  /* Premium Off-White (Default Light Mode) */
+  [data-theme='quartz'] {
+    --bg-canvas: #f5f4f0;
+    --bg-elevated: rgba(255, 255, 255, 0.72);
+    --bg-glass: rgba(255, 255, 254, 0.62);
+    --bg-glass-strong: rgba(255, 255, 253, 0.88);
+    --bg-glass-hover: rgba(255, 255, 255, 0.86);
+    --bg-input: rgba(242, 240, 235, 0.78);
+
+    --border-glass: rgba(17, 17, 19, 0.08);
+    --border-glass-strong: rgba(17, 17, 19, 0.14);
+    --border-rim: rgba(255, 255, 255, 0.96);
+    --glass-inner-glow: rgba(17, 17, 19, 0.035);
+    --glass-shadow: 0 20px 48px -22px rgba(17, 17, 19, 0.12);
+
+    --text-primary: #111113;
+    --text-secondary: #4a4a52;
+    --text-muted: #767680;
+
+    --accent: #111113;
+    --accent-strong: #000000;
+    --accent-contrast: #faf9f6;
+    --accent-soft: rgba(17, 17, 19, 0.07);
+    --accent-ring: rgba(17, 17, 19, 0.28);
+
+    --orb-1: rgba(255, 255, 255, 0.92);
+    --orb-2: rgba(226, 222, 212, 0.55);
+    --orb-3: rgba(235, 232, 224, 0.45);
+    --grain-opacity: 0.022;
+  }
+
+  /* Graphite (Dark Charcoal Glass) */
+  [data-theme='aurora'] {
+    --bg-canvas: #0e0e10;
+    --bg-elevated: rgba(26, 26, 30, 0.68);
+    --bg-glass: rgba(30, 30, 34, 0.56);
+    --bg-glass-strong: rgba(20, 20, 24, 0.84);
+    --bg-glass-hover: rgba(44, 44, 50, 0.72);
+    --bg-input: rgba(18, 18, 22, 0.74);
+
+    --border-glass: rgba(255, 255, 255, 0.10);
+    --border-glass-strong: rgba(255, 255, 255, 0.18);
+    --border-rim: rgba(255, 255, 255, 0.20);
+    --glass-inner-glow: rgba(255, 255, 255, 0.06);
+    --glass-shadow: 0 22px 54px -22px rgba(0, 0, 0, 0.72);
+
+    --text-primary: #f7f7f8;
+    --text-secondary: #c0c0c8;
+    --text-muted: #82828d;
+
+    --accent: #f4f4f5;
+    --accent-strong: #ffffff;
+    --accent-contrast: #0e0e10;
+    --accent-soft: rgba(244, 244, 245, 0.11);
+    --accent-ring: rgba(244, 244, 245, 0.34);
+
+    --orb-1: rgba(255, 255, 255, 0.065);
+    --orb-2: rgba(180, 180, 192, 0.05);
+    --orb-3: rgba(120, 120, 132, 0.04);
+    --grain-opacity: 0.03;
+  }
+
+  /* Chalk (Cool Off-White Light) */
+  [data-theme='glacier'] {
+    --bg-canvas: #f1f2f4;
+    --bg-elevated: rgba(255, 255, 255, 0.74);
+    --bg-glass: rgba(255, 255, 255, 0.62);
+    --bg-glass-strong: rgba(255, 255, 255, 0.88);
+    --bg-glass-hover: rgba(255, 255, 255, 0.88);
+    --bg-input: rgba(235, 237, 240, 0.80);
+
+    --border-glass: rgba(15, 23, 42, 0.08);
+    --border-glass-strong: rgba(15, 23, 42, 0.14);
+    --border-rim: rgba(255, 255, 255, 0.96);
+    --glass-inner-glow: rgba(15, 23, 42, 0.03);
+    --glass-shadow: 0 20px 46px -22px rgba(15, 23, 42, 0.11);
+
+    --text-primary: #101216;
+    --text-secondary: #434852;
+    --text-muted: #6e7480;
+
+    --accent: #101216;
+    --accent-strong: #000000;
+    --accent-contrast: #f8f9fa;
+    --accent-soft: rgba(16, 18, 22, 0.07);
+    --accent-ring: rgba(16, 18, 22, 0.28);
+
+    --orb-1: rgba(255, 255, 255, 0.95);
+    --orb-2: rgba(209, 213, 219, 0.45);
+    --orb-3: rgba(229, 231, 235, 0.45);
+    --grain-opacity: 0.02;
+  }
+
+  /* Midnight Slate (Ultra-Dark Ink) */
+  [data-theme='ocean'] {
+    --bg-canvas: #07090d;
+    --bg-elevated: rgba(16, 20, 28, 0.72);
+    --bg-glass: rgba(20, 25, 34, 0.56);
+    --bg-glass-strong: rgba(12, 15, 21, 0.84);
+    --bg-glass-hover: rgba(30, 36, 48, 0.72);
+    --bg-input: rgba(10, 13, 18, 0.74);
+
+    --border-glass: rgba(226, 232, 240, 0.09);
+    --border-glass-strong: rgba(226, 232, 240, 0.18);
+    --border-rim: rgba(241, 245, 249, 0.20);
+    --glass-inner-glow: rgba(226, 232, 240, 0.055);
+    --glass-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.86);
+
+    --text-primary: #f8fafc;
+    --text-secondary: #b6c0cf;
+    --text-muted: #768295;
+
+    --accent: #f8fafc;
+    --accent-strong: #ffffff;
+    --accent-contrast: #07090d;
+    --accent-soft: rgba(248, 250, 252, 0.10);
+    --accent-ring: rgba(248, 250, 252, 0.34);
+
+    --orb-1: rgba(226, 232, 240, 0.065);
+    --orb-2: rgba(148, 163, 184, 0.045);
+    --orb-3: rgba(100, 116, 139, 0.035);
+    --grain-opacity: 0.03;
+  }
+
+  /* Sand (Warm Architectural Paper) */
+  [data-theme='rose'] {
+    --bg-canvas: #f3efe8;
+    --bg-elevated: rgba(252, 250, 246, 0.74);
+    --bg-glass: rgba(252, 250, 247, 0.62);
+    --bg-glass-strong: rgba(253, 251, 248, 0.88);
+    --bg-glass-hover: rgba(255, 254, 252, 0.88);
+    --bg-input: rgba(239, 234, 224, 0.80);
+
+    --border-glass: rgba(28, 25, 23, 0.08);
+    --border-glass-strong: rgba(28, 25, 23, 0.14);
+    --border-rim: rgba(255, 255, 255, 0.94);
+    --glass-inner-glow: rgba(28, 25, 23, 0.03);
+    --glass-shadow: 0 20px 46px -22px rgba(28, 25, 23, 0.12);
+
+    --text-primary: #181614;
+    --text-secondary: #4e4943;
+    --text-muted: #787169;
+
+    --accent: #181614;
+    --accent-strong: #000000;
+    --accent-contrast: #faf8f4;
+    --accent-soft: rgba(24, 22, 20, 0.07);
+    --accent-ring: rgba(24, 22, 20, 0.28);
+
+    --orb-1: rgba(255, 253, 248, 0.95);
+    --orb-2: rgba(214, 207, 194, 0.50);
+    --orb-3: rgba(226, 220, 208, 0.40);
+    --grain-opacity: 0.024;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    letter-spacing: -0.008em;
+    transition: background-color 260ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.026em;
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    outline-color: var(--accent);
+  }
+}
+
+/* Smoked Liquid Glass / Frosted Porcelain Surfaces */
+.liquid-glass {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--bg-glass) 100%, transparent),
+    color-mix(in srgb, var(--bg-elevated) 92%, transparent)
+  );
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--border-glass);
+  box-shadow:
+    inset 0 1px 0 0 var(--border-rim),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.025),
+    var(--glass-shadow);
+}
+
+.liquid-glass-subtle {
+  background: var(--bg-glass);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.78)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.78)) saturate(var(--glass-sat));
+  border: 1px solid var(--border-glass);
+  box-shadow: inset 0 1px 0 0 var(--border-rim);
+}
+
+.liquid-glass-strong {
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(calc(var(--glass-blur) * 1.3)) saturate(calc(var(--glass-sat) + 12%));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 1.3)) saturate(calc(var(--glass-sat) + 12%));
+  border: 1px solid var(--border-glass-strong);
+  box-shadow:
+    inset 0 1px 0 0 var(--border-rim),
+    var(--glass-shadow);
+}
+
+/* Pointer-reactive caustic specular highlight (zero React re-renders) */
+.specular-surface {
+  position: relative;
+  overflow: hidden;
+}
+
+.specular-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    260px circle at var(--mx, 50%) var(--my, 50%),
+    var(--glass-inner-glow),
+    transparent 62%
+  );
+  transition: opacity 180ms ease;
+}
+
+.specular-surface:hover::before {
+  opacity: 1;
+}
+
+/* Subtle architectural ambient light drift */
+.aura-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(110px);
+  pointer-events: none;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+
+@keyframes drift-slow-a {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(2.5vw, 2vh, 0) scale(1.05);
+  }
+}
+
+@keyframes drift-slow-b {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1.02);
+  }
+  50% {
+    transform: translate3d(-2.5vw, -2vh, 0) scale(0.97);
+  }
+}
+
+.animate-aura-a {
+  animation: drift-slow-a 26s ease-in-out infinite;
+}
+
+.animate-aura-b {
+  animation: drift-slow-b 32s ease-in-out infinite;
+}
+
+.reduce-motion .aura-orb {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aura-orb {
+    animation: none !important;
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Tactile fine grain overlay so glass feels physical, never flat */
+.glass-grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.7) 0.5px, transparent 0.5px);
+  background-size: 3px 3px;
+  opacity: var(--grain-opacity);
+}
+
+/* Minimal scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 26%, transparent);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-muted) 46%, transparent);
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 8px);
+}
