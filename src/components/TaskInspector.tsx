@@ -38,6 +38,7 @@ import { triggerHaptic } from '../lib/haptics';
 import { MarkdownPreview } from './MarkdownPreview';
 import { TaskAttachmentsPanel } from './TaskAttachmentsPanel';
 import { SlidingPillGroup } from './SlidingPillGroup';
+import { PremiumSelect } from './PremiumSelect';
 
 interface TaskInspectorProps {
   task: Task | null;
@@ -543,26 +544,16 @@ export const TaskInspector: React.FC<TaskInspectorProps> = ({
                 <label className="block text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
                   Category
                 </label>
-                <select
+                <PremiumSelect
                   value={task.categoryId}
-                  onChange={(e) => {
-                    onUpdate(task.id, { categoryId: e.target.value });
-                    playSound('click');
-                    triggerHaptic('select');
-                  }}
-                  className="w-full rounded-xl px-3 py-2.5 text-sm border focus-visible:outline-2"
-                  style={{
-                    backgroundColor: 'var(--bg-input)',
-                    borderColor: 'var(--border-glass)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id} style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(nextCatId) => onUpdate(task.id, { categoryId: nextCatId })}
+                  options={categories.map((c) => ({
+                    value: c.id,
+                    label: c.name,
+                    dotColor: c.color,
+                  }))}
+                  ariaLabel="Task category"
+                />
               </div>
 
               {/* Due Date & Recurrence */}
@@ -628,26 +619,15 @@ export const TaskInspector: React.FC<TaskInspectorProps> = ({
                     <Repeat className="w-3.5 h-3.5" />
                     Repeat
                   </label>
-                  <select
-                    value={task.recurrence || 'none'}
-                    onChange={(e) => {
-                      onUpdate(task.id, { recurrence: e.target.value as RecurrenceRule });
-                      playSound('click');
-                      triggerHaptic('select');
-                    }}
-                    className="w-full rounded-xl px-3 py-2 text-sm border focus-visible:outline-2"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-glass)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {RECURRENCE_OPTIONS.map((rule) => (
-                      <option key={rule} value={rule} style={{ backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}>
-                        {RECURRENCE_LABELS[rule]}
-                      </option>
-                    ))}
-                  </select>
+                  <PremiumSelect
+                    value={(task.recurrence || 'none') as RecurrenceRule}
+                    onChange={(rule) => onUpdate(task.id, { recurrence: rule })}
+                    options={RECURRENCE_OPTIONS.map((rule) => ({
+                      value: rule,
+                      label: RECURRENCE_LABELS[rule],
+                    }))}
+                    ariaLabel="Task repeat schedule"
+                  />
                 </div>
 
                 {/* Browser Reminder */}

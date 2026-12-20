@@ -32,7 +32,8 @@
       (function () {
         try {
           var raw = localStorage.getItem('ace_prefs_v2');
-          var prefs = raw ? JSON.parse(raw) : null;
+          var parsed = raw ? JSON.parse(raw) : null;
+          var prefs = parsed && typeof parsed === 'object' && 'schemaVersion' in parsed && 'data' in parsed ? parsed.data : parsed;
           var mode = prefs && prefs.appearanceMode ? prefs.appearanceMode : 'system';
           var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
           var isDark = mode === 'dark' || (mode === 'system' && sysDark);

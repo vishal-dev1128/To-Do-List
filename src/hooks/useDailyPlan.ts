@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DailyPlanEntry, TimeBlock } from '../types';
 import { generateId, todayISO } from '../lib/quickParse';
-
-const STORAGE_KEY = 'ace_daily_plan_v1';
+import {
+  CORRUPT_BACKUP_KEYS,
+  CURRENT_SCHEMA_VERSION,
+  STORAGE_KEYS,
+  readVersioned,
+  subscribeStorageEvent,
+  writeVersioned,
+} from '../lib/storageService';
 
 interface DailyPlanState {
   plansByDate: Record<string, DailyPlanEntry>;
@@ -50,61 +56,85 @@ export function formatDurationLabel(minutes: number): string {
   return Number.isInteger(hrs) ? `${hrs}h` : `${minutes}m`;
 }
 
-function loadState(): DailyPlanState {
-  if (typeof window === 'undefined') {
-    return { plansByDate: {}, timeBlocks: [] };
-  }
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { plansByDate: {}, timeBlocks: [] };
-    const parsed = JSON.parse(raw) as Partial<DailyPlanState>;
-    const plansByDate: Record<string, DailyPlanEntry> = {};
-    if (parsed.plansByDate && typeof parsed.plansByDate === 'object') {
-      for (const [dateKey, entry] of Object.entries(parsed.plansByDate)) {
-        if (!entry || typeof entry !== 'object') continue;
-        plansByDate[dateKey] = {
-          date: typeof entry.date === 'string' ? entry.date : dateKey,
-          topThreeIds: Array.isArray(entry.topThreeIds)
-            ? entry.topThreeIds.filter((x): x is string => typeof x === 'string').slice(0, 3)
-            : [],
-          intention: typeof entry.intention === 'string' ? entry.intention.slice(0, 140) : '',
-          completedRitualAt:
-            typeof entry.completedRitualAt === 'number' ? entry.completedRitualAt : null,
-        };
-      }
+function validateDailyPlanState(data: unknown): DailyPlanState | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const parsed = data as Partial<DailyPlanState>;
+  const plansByDate: Record<string, DailyPlanEntry> = {};
+  if (parsed.plansByDate && typeof parsed.plansByDate === 'object' && !Array.isArray(parsed.plansByDate)) {
+    for (const [dateKey, entry] of Object.entries(parsed.plansByDate)) {
+      if (!entry || typeof entry !== 'object') continue;
+      plansByDate[dateKey] = {
+        date: typeof entry.date === 'string' ? entry.date : dateKey,
+        topThreeIds: Array.isArray(entry.topThreeIds)
+          ? entry.topThreeIds.filter((x): x is string => typeof x === 'string').slice(0, 3)
+          : [],
+        intention: typeof entry.intention === 'string' ? entry.intention.slice(0, 140) : '',
+        completedRitualAt:
+          typeof entry.completedRitualAt === 'number' ? entry.completedRitualAt : null,
+      };
     }
-    const timeBlocks: TimeBlock[] = Array.isArray(parsed.timeBlocks)
-      ? parsed.timeBlocks
-          .filter(
-            (b): b is TimeBlock =>
-              Boolean(b) &&
-              typeof b.id === 'string' &&
-              typeof b.taskId === 'string' &&
-              typeof b.date === 'string' &&
-              typeof b.startMinute === 'number' &&
-              typeof b.durationMinutes === 'number'
-          )
-          .map((b) => ({
-            ...b,
-            startMinute: clampStartMinute(b.startMinute),
-            durationMinutes: clampDuration(b.durationMinutes),
-          }))
-      : [];
-    return { plansByDate, timeBlocks };
-  } catch {
-    return { plansByDate: {}, timeBlocks: [] };
   }
+  const timeBlocks: TimeBlock[] = Array.isArray(parsed.timeBlocks)
+    ? parsed.timeBlocks
+        .filter(
+          (b): b is TimeBlock =>
+            Boolean(b) &&
+            typeof b.id === 'string' &&
+            typeof b.taskId === 'string' &&
+            typeof b.date === 'string' &&
+            typeof b.startMinute === 'number' &&
+            typeof b.durationMinutes === 'number'
+        )
+        .map((b) => ({
+          ...b,
+          startMinute: clampStartMinute(b.startMinute),
+          durationMinutes: clampDuration(b.durationMinutes),
+        }))
+    : [];
+  return { plansByDate, timeBlocks };
+}
+
+function loadStateResult() {
+  return readVersioned<DailyPlanState>({
+    key: STORAGE_KEYS.dailyPlan,
+    corruptBackupKey: CORRUPT_BACKUP_KEYS.dailyPlan,
+    fallback: () => ({ plansByDate: {}, timeBlocks: [] }),
+    validate: validateDailyPlanState,
+  });
 }
 
 export function useDailyPlan() {
-  const [state, setState] = useState<DailyPlanState>(() => loadState());
+  const initialRef = useRef<ReturnType<typeof loadStateResult> | null>(null);
+  if (!initialRef.current) {
+    initialRef.current = loadStateResult();
+  }
+  const [state, setState] = useState<DailyPlanState>(() => initialRef.current!.value);
+  const isHydratedRef = useRef(false);
+  const skipWriteRef = useRef(initialRef.current.recoveredFromCorruption);
+  const crossTabRef = useRef(false);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage quota errors
+    isHydratedRef.current = true;
+    return subscribeStorageEvent([STORAGE_KEYS.dailyPlan], (evt) => {
+      const valid = validateDailyPlanState(evt.data);
+      if (!valid) return;
+      crossTabRef.current = true;
+      skipWriteRef.current = false;
+      setState(valid);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isHydratedRef.current) return;
+    if (crossTabRef.current) {
+      crossTabRef.current = false;
+      return;
     }
+    if (skipWriteRef.current) {
+      if (state === initialRef.current?.value) return;
+      skipWriteRef.current = false;
+    }
+    writeVersioned(STORAGE_KEYS.dailyPlan, state, CURRENT_SCHEMA_VERSION);
   }, [state]);
 
   const getPlanForDate = useCallback(

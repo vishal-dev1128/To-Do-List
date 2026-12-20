@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
+  BarChart3,
   Bell,
   Check,
   ChevronLeft,
   ChevronRight,
   Cloud,
   Download,
+  FileDown,
   HardDrive,
   Keyboard,
   MonitorSmartphone,
@@ -24,15 +26,19 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { AppearanceMode, AppPreferences, RowDensity, SyncState, ThemeId } from '../types';
+import type { AppearanceMode, AppPreferences, Category, RowDensity, SyncState, Task, ThemeId } from '../types';
 import { THEME_MAP, THEME_PAIR_MAP, THEMES } from '../lib/themes';
 import { playSound } from '../lib/audio';
 import { supportsHaptics, triggerHaptic } from '../lib/haptics';
 import { usePWAInstall } from '../hooks/usePWA';
 import { canUseNotifications, requestReminderPermission } from '../hooks/useReminders';
 import { LIQUID_PILL_SPRING, SlidingPillGroup } from './SlidingPillGroup';
+import { ProductivityAnalytics, type FocusDailyLog } from './ProductivityAnalytics';
+import { exportSummaryPdf } from '../lib/pdfExport';
+import type { PersistentStorageStatus, StorageAvailabilityStatus } from '../lib/storageService';
+import type { ImportBackupResult } from '../hooks/useTaskStore';
 
-export type SettingsSubPage = 'root' | 'themes' | 'display' | 'sound' | 'backups';
+export type SettingsSubPage = 'root' | 'analytics' | 'themes' | 'display' | 'sound' | 'backups';
 
 interface SettingsModalProps {
   open: boolean;
@@ -45,12 +51,20 @@ interface SettingsModalProps {
   resolvedThemeId: ThemeId;
   systemIsDark: boolean;
   sync: SyncState;
+  storageStatus?: StorageAvailabilityStatus;
+  persistentStatus?: PersistentStorageStatus;
+  corruptBackupKeys?: string[];
   onUpdate: (patch: Partial<AppPreferences>) => void;
   onOpenSync: () => void;
   onOpenShortcuts: () => void;
   onExportJSON: () => void;
   onExportCSV: () => void;
-  onImportJSON: (file: File) => Promise<{ ok: boolean; count: number; error?: string }>;
+  onImportJSON: (file: File, mode: 'merge' | 'replace') => Promise<ImportBackupResult>;
+  onClearAllData: () => Promise<void> | void;
+  tasks?: Task[];
+  categories?: Category[];
+  completionLog?: Record<string, number>;
+  focusLog?: FocusDailyLog;
 }
 
 const HISTORY_KEY = 'ace_settings_search_history_v1';
@@ -130,12 +144,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   resolvedThemeId,
   systemIsDark,
   sync,
+  storageStatus = 'available',
+  persistentStatus = 'not_persisted',
+  corruptBackupKeys = [],
   onUpdate,
   onOpenSync,
   onOpenShortcuts,
   onExportJSON,
   onExportCSV,
   onImportJSON,
+  onClearAllData,
+  tasks = [],
+  categories = [],
+  completionLog = {},
+  focusLog = {},
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -156,7 +178,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [query, setQuery] = useState('');
   const [scrolled, setScrolled] = useState(false);
   const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
-  const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [pdfExported, setPdfExported] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [reminderStatus, setReminderStatus] = useState<string | null>(null);
 
@@ -205,8 +231,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onSearchActiveChange?.(false);
       setQuery('');
       setScrolled(false);
+      setConfirmClear(false);
+      setClearingAll(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (subPage !== 'backups' && confirmClear) {
+      setConfirmClear(false);
+    }
+  }, [subPage, confirmClear]);
 
   useEffect(() => {
     if (!searchActive && query) {
@@ -271,10 +305,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const res = await onImportJSON(file);
-    setImportMsg(res.ok ? `Imported ${res.count} tasks.` : res.error || 'Import failed.');
+    const res = await onImportJSON(file, importMode);
+    if (res.ok) {
+      if (importMode === 'merge') {
+        const added = res.added ?? res.count;
+        const updated = res.updated ?? 0;
+        const summary =
+          added === 0 && updated === 0
+            ? 'All tasks from backup are already up to date.'
+            : `Merged backup: ${added} added${updated > 0 ? `, ${updated} updated` : ''}.`;
+        setImportMsg({ ok: true, text: summary });
+      } else {
+        setImportMsg({ ok: true, text: `Restored ${res.count} tasks from backup.` });
+      }
+    } else {
+      setImportMsg({ ok: false, text: res.error || 'Import failed.' });
+    }
     e.target.value = '';
-    setTimeout(() => setImportMsg(null), 3500);
+    setTimeout(() => setImportMsg(null), 4500);
   };
 
   const navigateSub = (page: SettingsSubPage) => {
@@ -366,12 +414,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       },
       {
         id: 'backups',
-        title: 'Local backups',
-        subtitle: 'Export JSON/CSV or restore tasks',
-        keywords: 'export import json csv backup download restore data',
+        title: 'Local backups & reset',
+        subtitle: 'Export PDF, JSON, CSV, or reset local data',
+        keywords: 'export import pdf report summary json csv backup download restore clear reset wipe refresh delete all data',
         icon: <HardDrive className="w-4 h-4" />,
         iconColor: '#8b5cf6',
         target: 'backups',
+      },
+      {
+        id: 'analytics',
+        title: 'Productivity Analytics',
+        subtitle: 'Completion rates, streaks & focus charts',
+        keywords: 'analytics charts stats progress streak focus time completion rate recharts',
+        icon: <BarChart3 className="w-4 h-4" />,
+        iconColor: '#10b981',
+        target: 'analytics',
       },
       {
         id: 'shortcuts',
@@ -981,6 +1038,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               >
                                 <button
                                   type="button"
+                                  onClick={() => navigateSub('analytics')}
+                                  className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left active:opacity-75 transition-opacity"
+                                >
+                                  <span
+                                    className="w-7 h-7 flex items-center justify-center shrink-0"
+                                    style={{ color: '#10b981' }}
+                                  >
+                                    <BarChart3 className="w-[19px] h-[19px]" />
+                                  </span>
+                                  <span
+                                    className="flex-1 text-[15px] font-medium"
+                                    style={{ color: palette.textPrimary }}
+                                  >
+                                    Productivity Analytics
+                                  </span>
+                                  <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.textMuted }} />
+                                </button>
+
+                                <RowDivider />
+
+                                <button
+                                  type="button"
                                   onClick={() => {
                                     onOpenShortcuts();
                                     playSound('click');
@@ -1090,7 +1169,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         Back
                       </button>
                       <h3 className="text-[15px] font-semibold" style={{ color: palette.textPrimary }}>
-                        {subPage === 'themes'
+                        {subPage === 'analytics'
+                          ? 'Productivity Analytics'
+                          : subPage === 'themes'
                           ? 'Themes & Glass Style'
                           : subPage === 'display'
                           ? 'Display & density'
@@ -1430,7 +1511,99 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       {subPage === 'backups' && (
                         <div className="space-y-3">
+                          <div className="rounded-[26px] p-4 space-y-2.5 transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-[13px] font-medium" style={{ color: palette.textPrimary }}>
+                                Import mode
+                              </span>
+                              <SlidingPillGroup
+                                activeId={importMode}
+                                className="inline-flex items-center p-1 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: isDark
+                                    ? 'rgba(255,255,255,0.08)'
+                                    : 'rgba(17,17,19,0.07)',
+                                }}
+                                pillClassName="rounded-full shadow-sm"
+                                pillStyle={{
+                                  backgroundColor: isDark ? '#FFFFFF' : '#111113',
+                                }}
+                                aria-label="Import backup mode"
+                              >
+                                {(['merge', 'replace'] as const).map((modeOption) => {
+                                  const active = importMode === modeOption;
+                                  return (
+                                    <button
+                                      key={modeOption}
+                                      type="button"
+                                      data-pill-id={modeOption}
+                                      onClick={() => {
+                                        setImportMode(modeOption);
+                                        playSound('click');
+                                        triggerHaptic('select');
+                                      }}
+                                      className="relative z-10 px-3 py-1 text-xs font-semibold rounded-full transition-colors whitespace-nowrap"
+                                      style={{
+                                        color: active
+                                          ? isDark
+                                            ? '#111113'
+                                            : '#FFFFFF'
+                                          : palette.textSecondary,
+                                      }}
+                                    >
+                                      {modeOption === 'merge' ? 'Merge' : 'Replace'}
+                                    </button>
+                                  );
+                                })}
+                              </SlidingPillGroup>
+                            </div>
+                            <p className="text-xs leading-relaxed" style={{ color: palette.textSecondary }}>
+                              {importMode === 'merge'
+                                ? 'Keeps your current tasks and safely adds or updates items from the JSON backup.'
+                                : 'Replaces your current local task list with the contents of the JSON backup.'}
+                            </p>
+                          </div>
+
                           <div className="rounded-[26px] overflow-hidden transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                try {
+                                  exportSummaryPdf({
+                                    tasks,
+                                    categories,
+                                    completionLog,
+                                    focusLog,
+                                    rangeDays: 30,
+                                  });
+                                  playSound('complete');
+                                  triggerHaptic('complete');
+                                  setPdfExported(true);
+                                  window.setTimeout(() => setPdfExported(false), 2000);
+                                } catch {
+                                  playSound('click');
+                                }
+                              }}
+                              className="w-full flex items-center gap-3.5 px-4 py-4 text-left active:opacity-75"
+                            >
+                              {pdfExported ? (
+                                <Check className="w-5 h-5 shrink-0" style={{ color: '#10b981' }} />
+                              ) : (
+                                <FileDown className="w-5 h-5 shrink-0" style={{ color: '#ef4444' }} />
+                              )}
+                              <div className="flex-1 min-w-0">
+                                <p className="text-[15px] font-medium" style={{ color: palette.textPrimary }}>
+                                  {pdfExported ? 'PDF Summary Downloaded' : 'Export PDF Summary Report'}
+                                </p>
+                                <p className="text-xs" style={{ color: palette.textSecondary }}>
+                                  Formatted 30-day report with charts, streaks & tasks
+                                </p>
+                              </div>
+                              <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.textMuted }} />
+                            </button>
+
+                            <RowDivider />
+
                             <button
                               type="button"
                               onClick={onExportJSON}
@@ -1439,10 +1612,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <Download className="w-5 h-5 shrink-0" style={{ color: '#8b5cf6' }} />
                               <div className="flex-1 min-w-0">
                                 <p className="text-[15px] font-medium" style={{ color: palette.textPrimary }}>
-                                  Export JSON
+                                  Export JSON Backup
                                 </p>
                                 <p className="text-xs" style={{ color: palette.textSecondary }}>
-                                  Full backup with subtasks, tags & schedules
+                                  Full versioned backup with subtasks, tags & schedules
                                 </p>
                               </div>
                               <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.textMuted }} />
@@ -1477,10 +1650,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <Upload className="w-5 h-5 shrink-0" style={{ color: '#22c55e' }} />
                               <div className="flex-1 min-w-0">
                                 <p className="text-[15px] font-medium" style={{ color: palette.textPrimary }}>
-                                  Import JSON
+                                  Import JSON ({importMode === 'merge' ? 'Merge' : 'Replace'})
                                 </p>
                                 <p className="text-xs" style={{ color: palette.textSecondary }}>
-                                  Restore tasks from a previous backup
+                                  Validate and restore tasks from a JSON backup file
                                 </p>
                               </div>
                               <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.textMuted }} />
@@ -1488,24 +1661,140 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <input
                               ref={fileRef}
                               type="file"
-                              accept="application/json"
+                              accept="application/json,.json"
                               onChange={handleFileChange}
                               className="hidden"
                             />
                           </div>
 
                           {importMsg && (
-                            <p className="text-xs px-2" style={{ color: '#22c55e' }}>
-                              {importMsg}
+                            <p
+                              className="text-xs px-2 font-medium"
+                              style={{ color: importMsg.ok ? '#22c55e' : '#ef4444' }}
+                            >
+                              {importMsg.text}
                             </p>
                           )}
 
-                          <div className="rounded-[26px] p-4 flex items-center gap-3 transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
-                            <RotateCcw className="w-4 h-4 shrink-0" style={{ color: palette.textMuted }} />
-                            <p className="text-xs leading-relaxed" style={{ color: palette.textSecondary }}>
-                              All tasks stay saved locally in your browser automatically, even offline.
-                            </p>
+                          <div
+                            className="rounded-[26px] overflow-hidden transition-colors duration-500 ease-out"
+                            style={{ backgroundColor: palette.card }}
+                          >
+                            {!confirmClear ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmClear(true);
+                                  playSound('click');
+                                  triggerHaptic('select');
+                                }}
+                                className="w-full flex items-center gap-3.5 px-4 py-4 text-left active:opacity-75"
+                              >
+                                <Trash2 className="w-5 h-5 shrink-0" style={{ color: '#ef4444' }} />
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-[15px] font-medium" style={{ color: '#ef4444' }}>
+                                    Clear All Data
+                                  </p>
+                                  <p className="text-xs" style={{ color: palette.textSecondary }}>
+                                    Wipe all local tasks, plans & settings to start fresh
+                                  </p>
+                                </div>
+                                <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.textMuted }} />
+                              </button>
+                            ) : (
+                              <div className="p-4 space-y-3">
+                                <div className="flex items-start gap-3">
+                                  <Trash2 className="w-5 h-5 shrink-0 mt-0.5" style={{ color: '#ef4444' }} />
+                                  <div className="space-y-1 min-w-0">
+                                    <p className="text-[14px] font-semibold" style={{ color: '#ef4444' }}>
+                                      Clear all local data & refresh?
+                                    </p>
+                                    <p className="text-xs leading-relaxed" style={{ color: palette.textSecondary }}>
+                                      This permanently removes all local tasks, categories, daily plans, Pomodoro history, saved filters, attachments, and settings on this device and reloads ACE fresh.
+                                      {sync.spaceId ? ' Your Cloud Sync space will simply be disconnected from this device.' : ''}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    disabled={clearingAll}
+                                    onClick={() => {
+                                      setConfirmClear(false);
+                                      playSound('click');
+                                      triggerHaptic('tap');
+                                    }}
+                                    className="flex-1 py-2.5 rounded-2xl text-xs font-semibold transition-opacity active:opacity-75 disabled:opacity-50"
+                                    style={{
+                                      backgroundColor: isDark
+                                        ? 'rgba(255,255,255,0.09)'
+                                        : 'rgba(17,17,19,0.07)',
+                                      color: palette.textPrimary,
+                                    }}
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={clearingAll}
+                                    onClick={async () => {
+                                      setClearingAll(true);
+                                      playSound('delete');
+                                      triggerHaptic('delete');
+                                      await onClearAllData();
+                                    }}
+                                    className="flex-1 py-2.5 rounded-2xl text-xs font-semibold text-white transition-opacity active:opacity-80 disabled:opacity-60"
+                                    style={{ backgroundColor: '#ef4444' }}
+                                  >
+                                    {clearingAll ? 'Clearing...' : 'Yes, Clear & Refresh'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </div>
+
+                          <div className="rounded-[26px] p-4 flex items-start gap-3 transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
+                            <RotateCcw className="w-4 h-4 shrink-0 mt-0.5" style={{ color: palette.textMuted }} />
+                            <div className="space-y-1 min-w-0">
+                              <p className="text-xs font-medium" style={{ color: palette.textPrimary }}>
+                                Storage protection:{' '}
+                                {storageStatus === 'blocked'
+                                  ? 'Blocked / Private mode'
+                                  : storageStatus === 'quota_exceeded'
+                                  ? 'Storage quota full'
+                                  : persistentStatus === 'persisted'
+                                  ? 'Persistent (protected from browser eviction)'
+                                  : 'Saved locally (auto-synced across tabs)'}
+                              </p>
+                              <p className="text-xs leading-relaxed" style={{ color: palette.textSecondary }}>
+                                {storageStatus === 'available'
+                                  ? 'Tasks are saved locally with schema versioning and cross-tab sync, even offline.'
+                                  : 'Your browser is limiting local storage. Export a JSON backup regularly so your tasks stay safe.'}
+                              </p>
+                              {corruptBackupKeys.length > 0 && (
+                                <p className="text-xs leading-relaxed pt-1" style={{ color: '#f59e0b' }}>
+                                  A recovery snapshot was saved automatically in local storage ({corruptBackupKeys.join(', ')}) after an unreadable record was detected.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {subPage === 'analytics' && (
+                        <div
+                          className="rounded-[26px] p-4 transition-colors duration-500 ease-out"
+                          style={{ backgroundColor: palette.card }}
+                        >
+                          <ProductivityAnalytics
+                            tasks={tasks}
+                            categories={categories}
+                            completionLog={completionLog}
+                            focusLog={focusLog}
+                            collapsible={false}
+                            defaultExpanded
+                            compact
+                          />
                         </div>
                       )}
                     </div>

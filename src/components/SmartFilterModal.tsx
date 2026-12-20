@@ -1,8 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { SlidersHorizontal, X } from 'lucide-react';
 import type { Category, Priority, SavedFilter, SmartDueWindow } from '../types';
 import { generateId } from '../lib/quickParse';
+import { PRIORITY_META } from '../lib/themes';
+import {
+  PremiumCheckbox,
+  PremiumSelect,
+  type PremiumSelectOption,
+} from './PremiumSelect';
 
 interface SmartFilterModalProps {
   open: boolean;
@@ -12,12 +18,20 @@ interface SmartFilterModalProps {
   onSave: (filter: SavedFilter) => void;
 }
 
-const DUE_OPTIONS: Array<{ id: SmartDueWindow; label: string }> = [
-  { id: 'all', label: 'Any date' },
-  { id: 'overdue', label: 'Overdue' },
-  { id: 'today', label: 'Today' },
-  { id: 'week', label: 'Next 7 days' },
-  { id: 'unscheduled', label: 'No due date' },
+const DUE_OPTIONS: Array<PremiumSelectOption<SmartDueWindow>> = [
+  { value: 'all', label: 'Any date' },
+  { value: 'overdue', label: 'Overdue', dotColor: '#ef4444' },
+  { value: 'today', label: 'Today', dotColor: '#f59e0b' },
+  { value: 'week', label: 'Next 7 days', dotColor: '#3b82f6' },
+  { value: 'unscheduled', label: 'No due date', dotColor: '#94a3b8' },
+];
+
+const PRIORITY_OPTIONS: Array<PremiumSelectOption<Priority | 'all'>> = [
+  { value: 'all', label: 'Any priority' },
+  { value: 'urgent', label: PRIORITY_META.urgent.label, dotColor: PRIORITY_META.urgent.color },
+  { value: 'high', label: PRIORITY_META.high.label, dotColor: PRIORITY_META.high.color },
+  { value: 'medium', label: PRIORITY_META.medium.label, dotColor: PRIORITY_META.medium.color },
+  { value: 'low', label: PRIORITY_META.low.label, dotColor: PRIORITY_META.low.color },
 ];
 
 export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
@@ -67,10 +81,21 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
     onClose();
   };
 
-  const optionStyle: React.CSSProperties = {
-    background: 'var(--bg-canvas)',
-    color: 'var(--text-primary)',
-  };
+  const categoryOptions = useMemo<Array<PremiumSelectOption<string>>>(
+    () => [
+      { value: 'all', label: 'Any category' },
+      ...categories.map((c) => ({ value: c.id, label: c.name, dotColor: c.color })),
+    ],
+    [categories]
+  );
+
+  const tagOptions = useMemo<Array<PremiumSelectOption<string>>>(
+    () => [
+      { value: 'all', label: 'Any tag' },
+      ...tags.map((t) => ({ value: t, label: `#${t}` })),
+    ],
+    [tags]
+  );
 
   return (
     <AnimatePresence>
@@ -131,7 +156,7 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
                   onChange={(e) => setName(e.target.value)}
                   maxLength={36}
                   placeholder="e.g. Urgent This Week"
-                  className="w-full rounded-xl px-3 py-2 text-sm border focus-visible:outline-2"
+                  className="w-full rounded-2xl px-3.5 py-2.5 text-sm border focus:outline-none transition-shadow"
                   style={{
                     backgroundColor: 'var(--bg-input)',
                     borderColor: 'var(--border-glass-strong)',
@@ -145,44 +170,26 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
                   <label className="block text-xs mb-1.5" style={{ color: 'var(--text-muted)' }}>
                     Priority
                   </label>
-                  <select
+                  <PremiumSelect
                     value={priority}
-                    onChange={(e) => setPriority(e.target.value as Priority | 'all')}
-                    className="w-full rounded-xl px-3 py-2 text-xs border focus-visible:outline-2"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-glass)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    <option value="all" style={optionStyle}>Any priority</option>
-                    <option value="urgent" style={optionStyle}>Urgent</option>
-                    <option value="high" style={optionStyle}>High</option>
-                    <option value="medium" style={optionStyle}>Medium</option>
-                    <option value="low" style={optionStyle}>Low</option>
-                  </select>
+                    onChange={(val) => setPriority(val)}
+                    options={PRIORITY_OPTIONS}
+                    ariaLabel="Filter priority"
+                    size="sm"
+                  />
                 </div>
 
                 <div>
                   <label className="block text-xs mb-1.5" style={{ color: 'var(--text-muted)' }}>
                     Due window
                   </label>
-                  <select
+                  <PremiumSelect
                     value={dueWindow}
-                    onChange={(e) => setDueWindow(e.target.value as SmartDueWindow)}
-                    className="w-full rounded-xl px-3 py-2 text-xs border focus-visible:outline-2"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-glass)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {DUE_OPTIONS.map((o) => (
-                      <option key={o.id} value={o.id} style={optionStyle}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setDueWindow(val)}
+                    options={DUE_OPTIONS}
+                    ariaLabel="Filter due window"
+                    size="sm"
+                  />
                 </div>
               </div>
 
@@ -191,46 +198,26 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
                   <label className="block text-xs mb-1.5" style={{ color: 'var(--text-muted)' }}>
                     Category
                   </label>
-                  <select
+                  <PremiumSelect
                     value={categoryId}
-                    onChange={(e) => setCategoryId(e.target.value)}
-                    className="w-full rounded-xl px-3 py-2 text-xs border focus-visible:outline-2"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-glass)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    <option value="all" style={optionStyle}>Any category</option>
-                    {categories.map((c) => (
-                      <option key={c.id} value={c.id} style={optionStyle}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setCategoryId(val)}
+                    options={categoryOptions}
+                    ariaLabel="Filter category"
+                    size="sm"
+                  />
                 </div>
 
                 <div>
                   <label className="block text-xs mb-1.5" style={{ color: 'var(--text-muted)' }}>
                     Tag
                   </label>
-                  <select
+                  <PremiumSelect
                     value={tag}
-                    onChange={(e) => setTag(e.target.value)}
-                    className="w-full rounded-xl px-3 py-2 text-xs border focus-visible:outline-2"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-glass)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    <option value="all" style={optionStyle}>Any tag</option>
-                    {tags.map((t) => (
-                      <option key={t} value={t} style={optionStyle}>
-                        #{t}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setTag(val)}
+                    options={tagOptions}
+                    ariaLabel="Filter tag"
+                    size="sm"
+                  />
                 </div>
               </div>
 
@@ -243,7 +230,7 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
                   onChange={(e) => setQuery(e.target.value)}
                   maxLength={60}
                   placeholder="Match title, notes, or tag…"
-                  className="w-full rounded-xl px-3 py-2 text-xs border focus-visible:outline-2"
+                  className="w-full rounded-2xl px-3.5 py-2 text-xs border focus:outline-none transition-shadow"
                   style={{
                     backgroundColor: 'var(--bg-input)',
                     borderColor: 'var(--border-glass)',
@@ -252,25 +239,17 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 pt-1">
-                <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                  <input
-                    type="checkbox"
-                    checked={recurringOnly}
-                    onChange={(e) => setRecurringOnly(e.target.checked)}
-                    className="rounded accent-current"
-                  />
-                  Recurring only
-                </label>
-                <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                  <input
-                    type="checkbox"
-                    checked={includeCompleted}
-                    onChange={(e) => setIncludeCompleted(e.target.checked)}
-                    className="rounded accent-current"
-                  />
-                  Include completed
-                </label>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <PremiumCheckbox
+                  checked={recurringOnly}
+                  onChange={setRecurringOnly}
+                  label="Recurring only"
+                />
+                <PremiumCheckbox
+                  checked={includeCompleted}
+                  onChange={setIncludeCompleted}
+                  label="Include completed"
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">

@@ -85,4 +85,19 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+// Avoid burning a server read on every local-only reload or rapid refresh
+try {
+  const hasActiveSpace =
+    typeof window !== 'undefined' &&
+    (Boolean(window.location.hash.includes('space=')) ||
+      Boolean(window.localStorage.getItem('ace_space_id_v2')?.includes('vela_')));
+  if (hasActiveSpace && typeof window !== 'undefined') {
+    const lastCheck = Number(window.sessionStorage.getItem('__ace_fb_check_ts__') || 0);
+    if (Date.now() - lastCheck > 10 * 60 * 1000) {
+      window.sessionStorage.setItem('__ace_fb_check_ts__', String(Date.now()));
+      void testConnection();
+    }
+  }
+} catch {
+  // ignore storage errors in private contexts
+}

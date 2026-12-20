@@ -19,15 +19,14 @@ import {
 } from '@dnd-kit/sortable';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Bell,
   CalendarDays,
-  CalendarRange,
   CheckCircle2,
   CloudOff,
   Columns3,
-  Home,
   Inbox,
-  LayoutGrid,
+  LayoutTemplate,
   List,
   Plus,
   Rows3,
@@ -51,12 +50,15 @@ import { LiquidBackdrop } from './components/LiquidBackdrop';
 import { Sidebar } from './components/Sidebar';
 import { HomeHero } from './components/HomeHero';
 import { TopThreePinboard } from './components/TopThreePinboard';
+import { ProductivityAnalytics } from './components/ProductivityAnalytics';
 import { ScopePillBar } from './components/ScopePillBar';
 import { LIQUID_PILL_SPRING, SlidingPillGroup } from './components/SlidingPillGroup';
 import { PomodoroView } from './components/PomodoroView';
 import { TaskRow } from './components/TaskRow';
-import { BoardView } from './components/BoardView';
-import { CalendarView } from './components/CalendarView';
+import { BoardView, type BoardAddPayload } from './components/BoardView';
+import { PremiumSelect } from './components/PremiumSelect';
+import { CalendarView, type CalendarAddPayload } from './components/CalendarView';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { TaskInspector } from './components/TaskInspector';
 import { SyncModal } from './components/SyncModal';
 import { SettingsModal, type SettingsSubPage } from './components/SettingsModal';
@@ -64,16 +66,26 @@ import { CommandBar } from './components/CommandBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SmartFilterModal } from './components/SmartFilterModal';
 import { DailyRitualModal } from './components/DailyRitualModal';
+import { TemplateLibraryModal } from './components/TemplateLibraryModal';
+import type { TaskTemplate } from './lib/taskTemplates';
 import { PRIORITY_META, THEME_MAP } from './lib/themes';
-import { parseQuickTask, todayISO, tomorrowISO } from './lib/quickParse';
-import { loadSavedFilters, matchesSavedFilter, persistSavedFilters } from './lib/savedFilters';
-import { FLOW_ELASTIC_SPRING, FLOW_PAGE_TRANSITION } from './lib/motion';
+import { generateId, parseQuickTask, RECURRENCE_LABELS, todayISO, tomorrowISO } from './lib/quickParse';
+import {
+  loadSavedFiltersWithMeta,
+  matchesSavedFilter,
+  persistSavedFilters,
+  validateSavedFiltersArray,
+} from './lib/savedFilters';
+import { STORAGE_KEYS, clearAllAppStorage, subscribeStorageEvent } from './lib/storageService';
+import { clearAllAttachments } from './lib/mediaStore';
+import { FLOW_PAGE_TRANSITION } from './lib/motion';
 import { playSound } from './lib/audio';
 import { triggerHaptic } from './lib/haptics';
 import type {
   CalendarSubMode,
   FilterScope,
   Priority,
+  RecurrenceRule,
   SavedFilter,
   SortMode,
   TaskStatus,
@@ -86,7 +98,6 @@ const VIEW_ORDER: Record<ViewMode, number> = {
   calendar: 2,
   focus: 3,
 };
-const VIEW_ORDER_LIST: ViewMode[] = ['list', 'board', 'calendar', 'focus'];
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -111,7 +122,12 @@ export default function App() {
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [quickDraft, setQuickDraft] = useState('');
   const [quickPriority, setQuickPriority] = useState<Priority>('medium');
+  const [quickStatus, setQuickStatus] = useState<TaskStatus>('todo');
+  const [quickCategoryId, setQuickCategoryId] = useState<string>('');
+  const [quickCreatingCat, setQuickCreatingCat] = useState(false);
+  const [quickNewCatName, setQuickNewCatName] = useState('');
   const [quickDue, setQuickDue] = useState<string>('');
+  const [quickRecurrence, setQuickRecurrence] = useState<RecurrenceRule>('none');
   const [quickOpen, setQuickOpen] = useState(false);
 
   const [showSync, setShowSync] = useState(false);
@@ -120,6 +136,7 @@ export default function App() {
   const [settingsSearchActive, setSettingsSearchActive] = useState(false);
   const [showCommand, setShowCommand] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
   const [showNewFilter, setShowNewFilter] = useState(false);
   const [showDailyRitual, setShowDailyRitual] = useState(false);
   const [ritualInitialStep, setRitualInitialStep] = useState<'priorities' | 'schedule'>('priorities');
@@ -127,23 +144,22 @@ export default function App() {
   const [showFiltersPopover, setShowFiltersPopover] = useState(false);
   const [zenOpen, setZenOpen] = useState(false);
   const [attachmentOverlayOpen, setAttachmentOverlayOpen] = useState(false);
-  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(() => loadSavedFilters());
+  const savedFiltersInitRef = useRef<ReturnType<typeof loadSavedFiltersWithMeta> | null>(null);
+  if (!savedFiltersInitRef.current) {
+    savedFiltersInitRef.current = loadSavedFiltersWithMeta();
+  }
+  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(
+    () => savedFiltersInitRef.current!.value
+  );
+  const filtersHydratedRef = useRef(false);
+  const skipFiltersWriteRef = useRef(savedFiltersInitRef.current.recoveredFromCorruption);
+  const crossTabFiltersRef = useRef(false);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
-  const [dockScrubPct, setDockScrubPct] = useState<number | null>(null);
-  const [dockHoverMode, setDockHoverMode] = useState<ViewMode | null>(null);
 
   const quickInputRef = useRef<HTMLInputElement>(null);
   const filtersRef = useRef<HTMLDivElement>(null);
   const attachmentCloseRef = useRef<(() => void) | null>(null);
-  const dockNavRef = useRef<HTMLElement>(null);
-  const dockScrubRef = useRef<{ active: boolean; startX: number; moved: boolean; hover: ViewMode | null }>({
-    active: false,
-    startX: 0,
-    moved: false,
-    hover: null,
-  });
-  const ignoreDockClickRef = useRef(false);
 
   const handleAttachmentOverlayChange = useCallback((closeFn: (() => void) | null) => {
     attachmentCloseRef.current = closeFn;
@@ -342,6 +358,26 @@ export default function App() {
   }, [navDepth]);
 
   useEffect(() => {
+    filtersHydratedRef.current = true;
+    return subscribeStorageEvent([STORAGE_KEYS.savedFilters], (evt) => {
+      const valid = validateSavedFiltersArray(evt.data);
+      if (!valid) return;
+      crossTabFiltersRef.current = true;
+      skipFiltersWriteRef.current = false;
+      setSavedFilters(valid);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!filtersHydratedRef.current) return;
+    if (crossTabFiltersRef.current) {
+      crossTabFiltersRef.current = false;
+      return;
+    }
+    if (skipFiltersWriteRef.current) {
+      if (savedFilters === savedFiltersInitRef.current?.value) return;
+      skipFiltersWriteRef.current = false;
+    }
     persistSavedFilters(savedFilters);
   }, [savedFilters]);
 
@@ -546,6 +582,7 @@ export default function App() {
         if (attachmentOverlayOpen && attachmentCloseRef.current) attachmentCloseRef.current();
         else if (zenOpen) setZenOpen(false);
         else if (showDailyRitual) setShowDailyRitual(false);
+        else if (showTemplates) setShowTemplates(false);
         else if (showCommand) setShowCommand(false);
         else if (showShortcuts) setShowShortcuts(false);
         else if (showNewFilter) setShowNewFilter(false);
@@ -561,7 +598,7 @@ export default function App() {
         return;
       }
 
-      if (isTyping || showCommand || showSync || showSettings || showShortcuts || showNewFilter || showDailyRitual) {
+      if (isTyping || showCommand || showTemplates || showSync || showSettings || showShortcuts || showNewFilter || showDailyRitual) {
         return;
       }
 
@@ -653,6 +690,7 @@ export default function App() {
     zenOpen,
     showDailyRitual,
     showCommand,
+    showTemplates,
     showShortcuts,
     showNewFilter,
     showSync,
@@ -707,6 +745,8 @@ export default function App() {
 
     const defaultCategory = scope.startsWith('category:')
       ? scope.slice('category:'.length)
+      : store.categories.some((c) => c.id === quickCategoryId)
+      ? quickCategoryId
       : store.categories[0]?.id;
 
     const defaultDue =
@@ -717,16 +757,20 @@ export default function App() {
       priority: parsed.priority ?? (scope === 'urgent' ? 'urgent' : quickPriority),
       categoryId: parsed.categoryId ?? defaultCategory,
       dueDate: parsed.dueDate ?? defaultDue,
-      recurrence: parsed.recurrence ?? undefined,
+      recurrence: parsed.recurrence ?? (quickRecurrence !== 'none' ? quickRecurrence : undefined),
       tags: scope.startsWith('tag:')
         ? Array.from(new Set([scope.slice('tag:'.length), ...parsed.tags])).slice(0, 8)
         : parsed.tags,
-      status: scope === 'completed' ? 'done' : 'todo',
+      status: scope === 'completed' ? 'done' : quickStatus,
     });
 
     setQuickDraft('');
     setQuickDue('');
+    setQuickRecurrence('none');
     setQuickPriority('medium');
+    setQuickStatus('todo');
+    setQuickCreatingCat(false);
+    setQuickNewCatName('');
     setQuickOpen(false);
   };
 
@@ -741,24 +785,57 @@ export default function App() {
     triggerHaptic('tap');
   };
 
-  const handleBoardQuickAdd = (raw: string, status: TaskStatus) => {
-    const parsed = parseQuickTask(raw, store.categories);
+  const handleBoardQuickAdd = (payload: BoardAddPayload) => {
+    const parsed = parseQuickTask(payload.title, store.categories);
     if (!parsed.title) return;
     const defaultCategory = scope.startsWith('category:')
       ? scope.slice('category:'.length)
       : store.categories[0]?.id;
     store.addTask({
       title: parsed.title,
-      priority: parsed.priority ?? 'medium',
-      categoryId: parsed.categoryId ?? defaultCategory,
-      dueDate: parsed.dueDate ?? '',
-      recurrence: parsed.recurrence ?? undefined,
+      priority: parsed.priority ?? payload.priority,
+      categoryId: parsed.categoryId ?? payload.categoryId ?? defaultCategory,
+      dueDate: parsed.dueDate ?? payload.dueDate ?? '',
+      recurrence:
+        parsed.recurrence ??
+        (payload.recurrence && payload.recurrence !== 'none' ? payload.recurrence : undefined),
       tags: scope.startsWith('tag:')
         ? Array.from(new Set([scope.slice('tag:'.length), ...parsed.tags])).slice(0, 8)
         : parsed.tags,
-      status,
+      status: payload.status,
     });
   };
+
+  const handleApplyTemplate = useCallback(
+    (template: TaskTemplate, options: { dueDate: string }) => {
+      const existingCat = store.categories.find(
+        (c) => c.name.trim().toLowerCase() === template.suggestedListName.trim().toLowerCase()
+      );
+      const targetCat =
+        existingCat ??
+        store.addCategory(template.suggestedListName, template.suggestedListColor) ??
+        store.categories[0];
+
+      store.addTask({
+        title: template.name,
+        notes: template.description,
+        priority: template.priority,
+        categoryId: targetCat?.id,
+        dueDate: options.dueDate,
+        recurrence: template.recurrence,
+        tags: template.tags,
+        subtasks: template.subtasks.map((title) => ({
+          id: generateId('sub'),
+          title,
+          completed: false,
+        })),
+      });
+      store.showNotice(
+        `Added “${template.name}” (${template.subtasks.length} steps)`
+      );
+    },
+    [store]
+  );
 
   const activeFilterCount =
     (priorityFilter !== 'all' ? 1 : 0) +
@@ -1327,9 +1404,15 @@ export default function App() {
                             categories={store.categories}
                             selectedId={selectedTaskId}
                             density={store.preferences.density}
+                            defaultCategoryId={
+                              scope.startsWith('category:')
+                                ? scope.slice('category:'.length)
+                                : store.categories[0]?.id
+                            }
                             onSelect={setSelectedTaskId}
                             onToggleComplete={store.toggleTaskComplete}
                             onQuickAdd={handleBoardQuickAdd}
+                            onAddCategory={store.addCategory}
                             onCommitOrders={store.commitTaskOrders}
                           />
                         </>
@@ -1378,6 +1461,11 @@ export default function App() {
                             allTasks={store.tasks}
                             categories={store.categories}
                             selectedId={selectedTaskId}
+                            defaultCategoryId={
+                              scope.startsWith('category:')
+                                ? scope.slice('category:'.length)
+                                : store.categories[0]?.id
+                            }
                             subMode={calendarSubMode}
                             onSubModeChange={setCalendarSubMode}
                             topThreeIds={dailyPlan.getPlanForDate(today).topThreeIds}
@@ -1385,17 +1473,22 @@ export default function App() {
                             onSelect={setSelectedTaskId}
                             onToggleComplete={store.toggleTaskComplete}
                             onReschedule={(taskId, dueDate) => store.updateTask(taskId, { dueDate })}
-                            onQuickAddOnDate={(title, dueDate) => {
-                              const parsed = parseQuickTask(title, store.categories);
-                              const defaultCategory = scope.startsWith('category:')
+                            onAddCategory={store.addCategory}
+                            onQuickAddOnDate={(payload: CalendarAddPayload) => {
+                              const parsed = parseQuickTask(payload.title, store.categories);
+                              const fallbackCategory = scope.startsWith('category:')
                                 ? scope.slice('category:'.length)
                                 : store.categories[0]?.id;
                               store.addTask({
-                                title: parsed.title || title,
-                                priority: parsed.priority ?? 'medium',
-                                categoryId: parsed.categoryId ?? defaultCategory,
-                                dueDate,
-                                recurrence: parsed.recurrence ?? undefined,
+                                title: parsed.title || payload.title,
+                                priority: parsed.priority ?? payload.priority,
+                                categoryId: parsed.categoryId ?? payload.categoryId ?? fallbackCategory,
+                                dueDate: payload.dueDate,
+                                recurrence:
+                                  parsed.recurrence ??
+                                  (payload.recurrence && payload.recurrence !== 'none'
+                                    ? payload.recurrence
+                                    : undefined),
                                 tags: parsed.tags,
                               });
                             }}
@@ -1403,23 +1496,27 @@ export default function App() {
                             onMoveTimeBlock={dailyPlan.moveTimeBlock}
                             onResizeTimeBlock={dailyPlan.resizeTimeBlock}
                             onRemoveTimeBlock={dailyPlan.removeTimeBlock}
-                            onQuickAddAndBlock={(title, date, startMinute, durationMinutes) => {
-                              const parsed = parseQuickTask(title, store.categories);
-                              const defaultCategory = scope.startsWith('category:')
+                            onQuickAddAndBlock={(payload: CalendarAddPayload, startMinute, durationMinutes) => {
+                              const parsed = parseQuickTask(payload.title, store.categories);
+                              const fallbackCategory = scope.startsWith('category:')
                                 ? scope.slice('category:'.length)
                                 : store.categories[0]?.id;
                               const created = store.addTask({
-                                title: parsed.title || title,
-                                priority: parsed.priority ?? 'medium',
-                                categoryId: parsed.categoryId ?? defaultCategory,
-                                dueDate: date,
-                                recurrence: parsed.recurrence ?? undefined,
+                                title: parsed.title || payload.title,
+                                priority: parsed.priority ?? payload.priority,
+                                categoryId: parsed.categoryId ?? payload.categoryId ?? fallbackCategory,
+                                dueDate: payload.dueDate,
+                                recurrence:
+                                  parsed.recurrence ??
+                                  (payload.recurrence && payload.recurrence !== 'none'
+                                    ? payload.recurrence
+                                    : undefined),
                                 tags: parsed.tags,
                               });
                               if (created) {
                                 dailyPlan.upsertTimeBlock({
                                   taskId: created.id,
-                                  date,
+                                  date: payload.dueDate,
                                   startMinute,
                                   durationMinutes,
                                 });
@@ -1594,12 +1691,29 @@ export default function App() {
                                   Add
                                 </button>
                               ) : (
-                                <kbd
-                                  className="hidden sm:inline-flex items-center justify-center px-2 h-6 rounded-md text-[10px] font-mono-num border shrink-0"
-                                  style={{ borderColor: 'var(--border-glass)', color: 'var(--text-muted)' }}
-                                >
-                                  /
-                                </kbd>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowTemplates(true);
+                                      playSound('click');
+                                      triggerHaptic('tap');
+                                    }}
+                                    title="Browse task templates"
+                                    aria-label="Open task templates"
+                                    className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-full glass-btn text-xs font-medium whitespace-nowrap"
+                                    style={{ color: 'var(--text-secondary)' }}
+                                  >
+                                    <LayoutTemplate className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                                    <span className="hidden sm:inline">Templates</span>
+                                  </button>
+                                  <kbd
+                                    className="hidden sm:inline-flex items-center justify-center px-2 h-6 rounded-md text-[10px] font-mono-num border shrink-0"
+                                    style={{ borderColor: 'var(--border-glass)', color: 'var(--text-muted)' }}
+                                  >
+                                    /
+                                  </kbd>
+                                </div>
                               )}
                             </div>
 
@@ -1610,78 +1724,233 @@ export default function App() {
                                   animate={{ opacity: 1, y: 0 }}
                                   exit={{ opacity: 0, y: -4 }}
                                   transition={{ duration: 0.14 }}
-                                  className="flex flex-wrap items-center justify-between gap-2 pt-2.5 mt-2.5 border-t"
+                                  className="space-y-2.5 pt-2.5 mt-2.5 border-t"
                                   style={{ borderColor: 'var(--border-glass)' }}
                                 >
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <SlidingPillGroup
-                                      activeId={quickPriority}
-                                      className="inline-flex items-center p-0.5 rounded-full border"
-                                      style={{
-                                        backgroundColor: 'var(--bg-input)',
-                                        borderColor: 'var(--border-glass)',
-                                      }}
-                                      pillClassName="rounded-full transition-colors duration-200"
-                                      pillStyle={{
-                                        backgroundColor: PRIORITY_META[quickPriority].bg,
-                                        boxShadow: `inset 0 0 0 1px ${PRIORITY_META[quickPriority].color}`,
-                                      }}
-                                    >
-                                      {(['urgent', 'high', 'medium', 'low'] as Priority[]).map((p) => {
-                                        const active = quickPriority === p;
-                                        const meta = PRIORITY_META[p];
-                                        return (
-                                          <button
-                                            key={p}
-                                            type="button"
-                                            data-pill-id={p}
-                                            onClick={() => {
-                                              setQuickPriority(p);
-                                              playSound('click');
-                                              triggerHaptic('select');
-                                            }}
-                                            className="relative z-10 px-2.5 py-1 rounded-full text-xs font-semibold transition-colors duration-200 active:scale-95"
-                                            style={{
-                                              color: active ? meta.color : 'var(--text-muted)',
-                                            }}
-                                          >
-                                            {meta.label}
-                                          </button>
-                                        );
-                                      })}
-                                    </SlidingPillGroup>
-                                    <button
-                                      type="button"
-                                      onClick={() => setQuickDue(quickDue === today ? '' : today)}
-                                      className={`px-3 py-1 rounded-full text-xs font-medium ${
-                                        quickDue === today ? 'glass-btn-accent' : 'glass-btn'
-                                      }`}
-                                      style={quickDue === today ? undefined : { color: 'var(--text-primary)' }}
-                                    >
-                                      Today
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setQuickDue(quickDue === tomorrowISO() ? '' : tomorrowISO())}
-                                      className={`px-3 py-1 rounded-full text-xs font-medium ${
-                                        quickDue === tomorrowISO() ? 'glass-btn-accent' : 'glass-btn'
-                                      }`}
-                                      style={quickDue === tomorrowISO() ? undefined : { color: 'var(--text-primary)' }}
-                                    >
-                                      Tomorrow
-                                    </button>
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <SlidingPillGroup
+                                        activeId={quickPriority}
+                                        className="inline-flex items-center p-0.5 rounded-full border"
+                                        style={{
+                                          backgroundColor: 'var(--bg-input)',
+                                          borderColor: 'var(--border-glass)',
+                                        }}
+                                        pillClassName="rounded-full transition-colors duration-200"
+                                        pillStyle={{
+                                          backgroundColor: PRIORITY_META[quickPriority].bg,
+                                          boxShadow: `inset 0 0 0 1px ${PRIORITY_META[quickPriority].color}`,
+                                        }}
+                                      >
+                                        {(['urgent', 'high', 'medium', 'low'] as Priority[]).map((p) => {
+                                          const active = quickPriority === p;
+                                          const meta = PRIORITY_META[p];
+                                          return (
+                                            <button
+                                              key={p}
+                                              type="button"
+                                              data-pill-id={p}
+                                              onClick={() => {
+                                                setQuickPriority(p);
+                                                playSound('click');
+                                                triggerHaptic('select');
+                                              }}
+                                              className="relative z-10 px-2.5 py-1 rounded-full text-xs font-semibold transition-colors duration-200 active:scale-95"
+                                              style={{
+                                                color: active ? meta.color : 'var(--text-muted)',
+                                              }}
+                                            >
+                                              {meta.label}
+                                            </button>
+                                          );
+                                        })}
+                                      </SlidingPillGroup>
+
+                                      <div className="inline-flex items-center p-0.5 rounded-full border" style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-glass)' }}>
+                                        {(['todo', 'in_progress'] as TaskStatus[]).map((st) => {
+                                          const active = quickStatus === st;
+                                          return (
+                                            <button
+                                              key={st}
+                                              type="button"
+                                              onClick={() => {
+                                                setQuickStatus(st);
+                                                playSound('click');
+                                                triggerHaptic('select');
+                                              }}
+                                              className="px-2.5 py-1 rounded-full text-xs font-semibold transition-colors"
+                                              style={{
+                                                backgroundColor: active
+                                                  ? 'color-mix(in srgb, var(--text-primary) 12%, transparent)'
+                                                  : 'transparent',
+                                                color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                                              }}
+                                            >
+                                              {st === 'todo' ? 'To Do' : 'Doing'}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => setQuickDue(quickDue === today ? '' : today)}
+                                        className={`px-3 py-1 rounded-full text-xs font-medium ${
+                                          quickDue === today ? 'glass-btn-accent' : 'glass-btn'
+                                        }`}
+                                        style={quickDue === today ? undefined : { color: 'var(--text-primary)' }}
+                                      >
+                                        Today
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setQuickDue(quickDue === tomorrowISO() ? '' : tomorrowISO())}
+                                        className={`px-3 py-1 rounded-full text-xs font-medium ${
+                                          quickDue === tomorrowISO() ? 'glass-btn-accent' : 'glass-btn'
+                                        }`}
+                                        style={quickDue === tomorrowISO() ? undefined : { color: 'var(--text-primary)' }}
+                                      >
+                                        Tomorrow
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                      <span className="hidden sm:inline">Enter to add · Esc to close</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setQuickOpen(false)}
+                                        className="w-7 h-7 rounded-full glass-btn flex items-center justify-center"
+                                        style={{ color: 'var(--text-primary)' }}
+                                        aria-label="Hide options"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
                                   </div>
-                                  <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                    <span className="hidden sm:inline">Enter to add · Esc to close</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => setQuickOpen(false)}
-                                      className="w-7 h-7 rounded-full glass-btn flex items-center justify-center"
-                                      style={{ color: 'var(--text-primary)' }}
-                                      aria-label="Hide options"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
+
+                                  {/* List / Category picker + quick-create (Grocery, Bills, etc.) */}
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {!quickCreatingCat ? (
+                                      <>
+                                        <div className="min-w-[148px] max-w-[200px]">
+                                          <PremiumSelect
+                                            value={
+                                              store.categories.some((c) => c.id === quickCategoryId)
+                                                ? quickCategoryId
+                                                : scope.startsWith('category:')
+                                                ? scope.slice('category:'.length)
+                                                : store.categories[0]?.id || 'cat_inbox'
+                                            }
+                                            onChange={(val) => setQuickCategoryId(val)}
+                                            options={store.categories.map((c) => ({
+                                              value: c.id,
+                                              label: c.name,
+                                              dotColor: c.color,
+                                            }))}
+                                            ariaLabel="New task category"
+                                            size="sm"
+                                          />
+                                        </div>
+                                        <div className="min-w-[132px] max-w-[164px]">
+                                          <PremiumSelect
+                                            value={quickRecurrence}
+                                            onChange={(val) => setQuickRecurrence(val as RecurrenceRule)}
+                                            options={(['none', 'daily', 'weekdays', 'weekly', 'monthly'] as RecurrenceRule[]).map(
+                                              (rule) => ({
+                                                value: rule,
+                                                label: rule === 'none' ? 'No repeat' : RECURRENCE_LABELS[rule],
+                                              })
+                                            )}
+                                            ariaLabel="Repeat schedule"
+                                            size="sm"
+                                          />
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => setQuickCreatingCat(true)}
+                                          className="px-3 py-1.5 rounded-full text-xs font-medium glass-btn"
+                                          style={{ color: 'var(--text-secondary)' }}
+                                        >
+                                          + New list (Grocery, Bills…)
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-1.5 flex-1">
+                                        <input
+                                          value={quickNewCatName}
+                                          onChange={(e) => setQuickNewCatName(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              const clean = quickNewCatName.trim();
+                                              if (!clean) return;
+                                              const created = store.addCategory(clean, '#22c55e');
+                                              if (created) setQuickCategoryId(created.id);
+                                              setQuickNewCatName('');
+                                              setQuickCreatingCat(false);
+                                            }
+                                          }}
+                                          placeholder="List name (e.g. Grocery)"
+                                          maxLength={40}
+                                          className="rounded-xl px-3 py-1.5 text-xs border focus:outline-none min-w-[150px]"
+                                          style={{
+                                            backgroundColor: 'var(--bg-canvas)',
+                                            borderColor: 'var(--border-glass)',
+                                            color: 'var(--text-primary)',
+                                          }}
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const clean = quickNewCatName.trim();
+                                            if (!clean) return;
+                                            const created = store.addCategory(clean, '#22c55e');
+                                            if (created) setQuickCategoryId(created.id);
+                                            setQuickNewCatName('');
+                                            setQuickCreatingCat(false);
+                                          }}
+                                          disabled={!quickNewCatName.trim()}
+                                          className="px-3 py-1.5 rounded-full text-xs font-semibold glass-btn-accent disabled:opacity-45"
+                                        >
+                                          Create
+                                        </button>
+                                        {[
+                                          { name: 'Grocery', color: '#22c55e' },
+                                          { name: 'Errands', color: '#f59e0b' },
+                                          { name: 'Bills', color: '#ef4444' },
+                                        ]
+                                          .filter(
+                                            (p) =>
+                                              !store.categories.some(
+                                                (c) => c.name.trim().toLowerCase() === p.name.toLowerCase()
+                                              )
+                                          )
+                                          .map((p) => (
+                                            <button
+                                              key={p.name}
+                                              type="button"
+                                              onClick={() => {
+                                                const created = store.addCategory(p.name, p.color);
+                                                if (created) setQuickCategoryId(created.id);
+                                                setQuickCreatingCat(false);
+                                              }}
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium glass-btn"
+                                              style={{ color: 'var(--text-secondary)' }}
+                                            >
+                                              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: p.color }} />
+                                              {p.name}
+                                            </button>
+                                          ))}
+                                        <button
+                                          type="button"
+                                          onClick={() => setQuickCreatingCat(false)}
+                                          className="w-7 h-7 rounded-full glass-btn flex items-center justify-center"
+                                          style={{ color: 'var(--text-secondary)' }}
+                                          aria-label="Cancel new list"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    )}
                                   </div>
                                 </motion.div>
                               )}
@@ -1826,6 +2095,17 @@ export default function App() {
                                 </motion.div>
                               </AnimatePresence>
                             </div>
+
+                            <div className="pt-2">
+                              <ProductivityAnalytics
+                                tasks={store.tasks}
+                                categories={store.categories}
+                                completionLog={store.completionLog}
+                                focusLog={pomodoro.focusLog}
+                                collapsible
+                                defaultExpanded
+                              />
+                            </div>
                           </>
                         )}
                       </motion.div>
@@ -1856,243 +2136,16 @@ export default function App() {
             />
         </main>
 
-        {/* Mobile Floating Liquid Glass Pill Dock (4 tabs: Home, Board, Plan, Focus) + Inline Task Add Button */}
-        <motion.div
-          initial={{ y: 24, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={LIQUID_PILL_SPRING}
-          className="lg:hidden fixed bottom-3 inset-x-3 z-30 pb-safe pointer-events-none flex items-center justify-center gap-2 max-w-[420px] mx-auto"
-        >
-          <nav
-            ref={dockNavRef}
-            aria-label="Primary navigation"
-            onPointerDown={(e) => {
-              dockScrubRef.current = { active: true, startX: e.clientX, moved: false, hover: null };
-            }}
-            onPointerMove={(e) => {
-              const s = dockScrubRef.current;
-              const nav = dockNavRef.current;
-              if (!s.active || !nav) return;
-              if (!s.moved && Math.abs(e.clientX - s.startX) > 10) {
-                s.moved = true;
-                try {
-                  nav.setPointerCapture(e.pointerId);
-                } catch {
-                  // ignore capture error
-                }
-              }
-              if (!s.moved) return;
-              const rect = nav.getBoundingClientRect();
-              const innerW = Math.max(1, rect.width - 12);
-              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left - 6) / innerW));
-              const pct = Math.min(300, Math.max(0, (ratio * 4 - 0.5) * 100));
-              const idx = Math.min(3, Math.max(0, Math.floor(ratio * 4)));
-              const targetMode = VIEW_ORDER_LIST[idx];
-              setDockScrubPct(pct);
-              if (s.hover !== targetMode) {
-                s.hover = targetMode;
-                setDockHoverMode(targetMode);
-                triggerHaptic('select');
-              }
-            }}
-            onPointerUp={() => {
-              const s = dockScrubRef.current;
-              dockScrubRef.current = { active: false, startX: 0, moved: false, hover: null };
-              if (s.moved) {
-                ignoreDockClickRef.current = true;
-                window.setTimeout(() => {
-                  ignoreDockClickRef.current = false;
-                }, 80);
-                if (s.hover && s.hover !== store.preferences.viewMode) {
-                  navigateViewMode(s.hover);
-                  playSound('click');
-                }
-              }
-              setDockScrubPct(null);
-              setDockHoverMode(null);
-            }}
-            onPointerCancel={() => {
-              dockScrubRef.current = { active: false, startX: 0, moved: false, hover: null };
-              setDockScrubPct(null);
-              setDockHoverMode(null);
-            }}
-            className="pointer-events-auto specular-surface relative flex-1 h-[62px] rounded-full p-1.5 grid grid-cols-4 items-center border overflow-hidden touch-none"
-            style={{
-              backgroundColor: isDarkMode
-                ? 'rgba(14, 14, 16, 0.74)'
-                : 'rgba(255, 255, 255, 0.78)',
-              backdropFilter: 'blur(32px) saturate(195%)',
-              WebkitBackdropFilter: 'blur(32px) saturate(195%)',
-              borderColor: isDarkMode
-                ? 'rgba(255, 255, 255, 0.14)'
-                : 'rgba(17, 17, 19, 0.09)',
-              boxShadow: isDarkMode
-                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.04), 0 18px 44px rgba(0, 0, 0, 0.66)'
-                : 'inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(17, 17, 19, 0.04), 0 16px 38px rgba(17, 17, 19, 0.14)',
-            }}
-          >
-            {/* Permanently mounted 120fps gliding liquid pill across 4 tabs (supports tap & touch-scrub) */}
-            <motion.span
-              aria-hidden="true"
-              initial={false}
-              animate={{
-                x: `${dockScrubPct ?? VIEW_ORDER[store.preferences.viewMode] * 100}%`,
-                scaleX: dockScrubPct !== null ? 1.07 : 1,
-                scaleY: dockScrubPct !== null ? 0.94 : 1,
-              }}
-              transition={
-                dockScrubPct !== null
-                  ? { type: 'spring', stiffness: 700, damping: 38, mass: 0.4 }
-                  : LIQUID_PILL_SPRING
-              }
-              className="pointer-events-none absolute top-1.5 bottom-1.5 left-1.5 w-[calc((100%-12px)/4)] rounded-full border will-change-transform"
-              style={{
-                background: isDarkMode
-                  ? 'linear-gradient(180deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.09) 100%)'
-                  : 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(17,17,19,0.06) 100%)',
-                borderColor: isDarkMode
-                  ? 'rgba(255, 255, 255, 0.28)'
-                  : 'rgba(17, 17, 19, 0.08)',
-                boxShadow: isDarkMode
-                  ? 'inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 6px 18px rgba(0, 0, 0, 0.42)'
-                  : 'inset 0 1px 0 rgba(255, 255, 255, 1), 0 4px 12px rgba(17, 17, 19, 0.1)',
-              }}
-            />
-
-            {(
-              [
-                {
-                  id: 'list',
-                  label: 'Home',
-                  icon: Home,
-                  active:
-                    !showSync &&
-                    !showSettings &&
-                    (dockHoverMode ?? store.preferences.viewMode) === 'list',
-                  animate: { y: -1, scale: 1.09 },
-                  livePulse: false,
-                  onClick: () => {
-                    if (ignoreDockClickRef.current) return;
-                    navigateViewMode('list');
-                    playSound('click');
-                    triggerHaptic('select');
-                  },
-                },
-                {
-                  id: 'board',
-                  label: 'Board',
-                  icon: LayoutGrid,
-                  active:
-                    !showSync &&
-                    !showSettings &&
-                    (dockHoverMode ?? store.preferences.viewMode) === 'board',
-                  animate: { y: -1, scale: 1.09 },
-                  livePulse: false,
-                  onClick: () => {
-                    if (ignoreDockClickRef.current) return;
-                    navigateViewMode('board');
-                    playSound('click');
-                    triggerHaptic('select');
-                  },
-                },
-                {
-                  id: 'calendar',
-                  label: 'Plan',
-                  icon: CalendarRange,
-                  active:
-                    !showSync &&
-                    !showSettings &&
-                    (dockHoverMode ?? store.preferences.viewMode) === 'calendar',
-                  animate: { y: -1, scale: 1.09 },
-                  livePulse: false,
-                  onClick: () => {
-                    if (ignoreDockClickRef.current) return;
-                    navigateViewMode('calendar');
-                    playSound('click');
-                    triggerHaptic('select');
-                  },
-                },
-                {
-                  id: 'focus',
-                  label: 'Focus',
-                  icon: Timer,
-                  active:
-                    !showSync &&
-                    !showSettings &&
-                    (dockHoverMode ?? store.preferences.viewMode) === 'focus',
-                  animate: { y: -1, scale: 1.09 },
-                  livePulse: pomodoro.running && store.preferences.viewMode !== 'focus',
-                  onClick: () => {
-                    if (ignoreDockClickRef.current) return;
-                    navigateViewMode('focus');
-                    playSound('click');
-                    triggerHaptic('select');
-                  },
-                },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={item.onClick}
-                  aria-label={item.label}
-                  className="relative z-10 h-full rounded-full flex flex-col items-center justify-center gap-1 px-1 select-none transition-colors duration-200 active:scale-95"
-                  style={{
-                    color: item.active
-                      ? isDarkMode
-                        ? '#FFFFFF'
-                        : '#111113'
-                      : isDarkMode
-                      ? 'rgba(255, 255, 255, 0.56)'
-                      : 'rgba(17, 17, 19, 0.52)',
-                  }}
-                >
-                  <motion.span
-                    animate={item.active ? item.animate : { y: 0, scale: 1 }}
-                    transition={FLOW_ELASTIC_SPRING}
-                    className="relative flex items-center justify-center"
-                  >
-                    <Icon
-                      className="w-[18px] h-[18px]"
-                      strokeWidth={item.active ? 2.3 : 1.8}
-                    />
-                    {item.livePulse && (
-                      <span
-                        className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-emerald-400 animate-pulse"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </motion.span>
-                  <span
-                    className="text-[10.5px] leading-none tracking-[-0.01em] font-semibold whitespace-nowrap"
-                    style={{ opacity: item.active ? 1 : 0.82 }}
-                  >
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Inline Right-Side Liquid Add Task Button */}
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.86, rotate: 90 }}
-            transition={FLOW_ELASTIC_SPRING}
-            onClick={() => {
-              setShowCommand(true);
-              playSound('click');
-              triggerHaptic('tap');
-            }}
-            aria-label="Add new task"
-            className="pointer-events-auto w-[56px] h-[56px] rounded-full shrink-0 flex items-center justify-center glass-btn-accent select-none"
-          >
-            <Plus className="w-6 h-6" strokeWidth={2.4} />
-          </motion.button>
-        </motion.div>
+        {/* Redesigned Symmetric 5-Slot Mobile Bottom Navigation Bar */}
+        <MobileBottomNav
+          activeView={store.preferences.viewMode}
+          isOverlayOpen={showSync || showSettings}
+          isDarkMode={isDarkMode}
+          focusRunning={pomodoro.running}
+          focusLabel={pomodoro.isDirty ? formatClock(pomodoro.remaining) : null}
+          onSelectView={navigateViewMode}
+          onQuickAdd={() => setShowCommand(true)}
+        />
 
         {/* Notice Toast (Recurring task rollover & due reminders) */}
         <AnimatePresence>
@@ -2132,6 +2185,45 @@ export default function App() {
             >
               <CloudOff className="w-3.5 h-3.5" />
               Offline mode — changes saved locally
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Subtle Storage Warning Banner (only shown if local storage is blocked or full) */}
+        <AnimatePresence>
+          {store.storageStatus !== 'available' && !store.storageWarningDismissed && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              className="fixed bottom-[132px] lg:bottom-16 left-4 right-4 sm:right-auto sm:max-w-[420px] z-40 liquid-glass-strong rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5 shadow-xl border border-amber-500/30"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
+              <p className="text-xs leading-snug flex-1 min-w-0" style={{ color: 'var(--text-primary)' }}>
+                {store.storageStatus === 'quota_exceeded'
+                  ? 'Browser storage is full — new changes may not save.'
+                  : 'Storage is restricted (e.g. private mode) — tasks may not persist.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsSubPage('backups');
+                  setShowSettings(true);
+                }}
+                className="text-[11px] font-semibold px-2.5 py-1 rounded-full glass-btn shrink-0 whitespace-nowrap"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                Backup
+              </button>
+              <button
+                type="button"
+                onClick={store.dismissStorageWarning}
+                aria-label="Dismiss storage warning"
+                className="w-6 h-6 rounded-full glass-btn flex items-center justify-center shrink-0"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -2193,12 +2285,43 @@ export default function App() {
           resolvedThemeId={store.resolvedThemeId}
           systemIsDark={store.systemIsDark}
           sync={store.sync}
+          storageStatus={store.storageStatus}
+          persistentStatus={store.persistentStatus}
+          corruptBackupKeys={store.corruptBackupKeys}
           onUpdate={store.updatePreferences}
           onOpenSync={() => setShowSync(true)}
           onOpenShortcuts={() => setShowShortcuts(true)}
-          onExportJSON={store.exportJSON}
+          onExportJSON={() =>
+            store.exportJSON({
+              dailyPlan: {
+                plansByDate: dailyPlan.plansByDate,
+                timeBlocks: dailyPlan.timeBlocks,
+              },
+              savedFilters,
+            })
+          }
           onExportCSV={store.exportCSV}
           onImportJSON={store.importJSON}
+          tasks={store.tasks}
+          categories={store.categories}
+          completionLog={store.completionLog}
+          focusLog={pomodoro.focusLog}
+          onClearAllData={async () => {
+            clearAllAppStorage({ lockWrites: true });
+            await clearAllAttachments();
+            try {
+              if (window.location.hash.includes('space=')) {
+                window.history.replaceState(
+                  null,
+                  '',
+                  window.location.pathname + window.location.search
+                );
+              }
+            } catch {
+              // ignore history errors
+            }
+            window.location.reload();
+          }}
         />
 
         <ShortcutsModal
@@ -2289,6 +2412,13 @@ export default function App() {
           )}
         </AnimatePresence>
 
+        <TemplateLibraryModal
+          open={showTemplates}
+          onClose={() => setShowTemplates(false)}
+          categories={store.categories}
+          onApplyTemplate={handleApplyTemplate}
+        />
+
         <CommandBar
           open={showCommand}
           onClose={() => setShowCommand(false)}
@@ -2297,6 +2427,7 @@ export default function App() {
           viewMode={store.preferences.viewMode}
           soundEnabled={store.preferences.soundEnabled}
           onCreateTask={store.addTask}
+          onAddCategory={store.addCategory}
           onSelectTask={setSelectedTaskId}
           onToggleView={() =>
             navigateViewMode(store.preferences.viewMode === 'list' ? 'board' : 'list')
@@ -2313,6 +2444,7 @@ export default function App() {
           }
           onOpenRitual={() => handleOpenRitual('priorities')}
           onOpenTimeBlocks={handleOpenTimeBlocks}
+          onOpenTemplates={() => setShowTemplates(true)}
         />
       </div>
     </MotionConfig>

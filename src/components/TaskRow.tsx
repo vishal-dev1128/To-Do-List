@@ -42,6 +42,74 @@ interface TaskRowProps {
 
 const SWIPE_THRESHOLD = 76;
 
+const SubtaskProgressRing: React.FC<{
+  done: number;
+  total: number;
+  size?: number;
+}> = ({ done, total, size = 20 }) => {
+  const strokeWidth = 2.4;
+  const r = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * r;
+  const pct = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+  const dashOffset = circumference * (1 - pct);
+  const allDone = total > 0 && done === total;
+
+  return (
+    <span
+      className="relative inline-flex items-center justify-center shrink-0"
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        className="-rotate-90 block"
+      >
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke="var(--border-glass-strong)"
+          strokeWidth={strokeWidth}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={allDone ? '#10b981' : 'var(--accent)'}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          style={{
+            transition: 'stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1), stroke 180ms ease',
+          }}
+        />
+      </svg>
+      {allDone ? (
+        <Check
+          className="absolute w-2.5 h-2.5"
+          style={{ color: '#10b981' }}
+          strokeWidth={3}
+        />
+      ) : (
+        <span
+          className="absolute font-mono-num font-bold leading-none"
+          style={{
+            fontSize: size >= 20 ? '7px' : '6px',
+            color: done > 0 ? 'var(--text-primary)' : 'var(--text-muted)',
+          }}
+        >
+          {Math.round(pct * 100)}
+        </span>
+      )}
+    </span>
+  );
+};
+
 export const TaskRow: React.FC<TaskRowProps> = ({
   task,
   category,
@@ -388,14 +456,6 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                     </span>
                   </>
                 )}
-                {totalSubs > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono-num whitespace-nowrap">
-                      {doneSubs}/{totalSubs} subtasks
-                    </span>
-                  </>
-                )}
                 {task.tags && task.tags.length > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -437,7 +497,6 @@ export const TaskRow: React.FC<TaskRowProps> = ({
               )}
               {task.recurrence !== 'none' && <Repeat className="w-3 h-3" />}
               {reminder.label && !isDone && <Bell className="w-3 h-3" />}
-              {totalSubs > 0 && <span>{doneSubs}/{totalSubs}</span>}
               {due.label && (
                 <span style={{ color: due.isOverdue && !isDone ? '#e5484d' : undefined }}>
                   {due.label}
@@ -458,16 +517,28 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                   triggerHaptic('tap');
                   setExpanded((v) => !v);
                 }}
-                aria-label={expanded ? 'Collapse subtasks' : 'Expand subtasks'}
-                className={`flex items-center justify-center rounded-full glass-btn ${
-                  isCompact ? 'w-7 h-7' : 'w-8 h-8'
+                title={`${doneSubs} of ${totalSubs} subtasks completed`}
+                aria-label={`${expanded ? 'Collapse' : 'Expand'} subtasks (${doneSubs} of ${totalSubs} completed)`}
+                aria-expanded={expanded}
+                className={`flex items-center gap-1.5 rounded-full glass-btn whitespace-nowrap ${
+                  isCompact ? 'h-7 pl-1 pr-1.5' : 'h-8 pl-1.5 pr-2'
                 }`}
-                style={{ color: 'var(--text-primary)' }}
+                style={{
+                  color: doneSubs === totalSubs ? '#10b981' : 'var(--text-primary)',
+                }}
               >
+                <SubtaskProgressRing
+                  done={doneSubs}
+                  total={totalSubs}
+                  size={isCompact ? 18 : 20}
+                />
+                <span className="text-[11px] font-mono-num font-semibold leading-none">
+                  {doneSubs}/{totalSubs}
+                </span>
                 {expanded ? (
-                  <ChevronDown className="w-4 h-4" />
+                  <ChevronDown className="w-3.5 h-3.5 opacity-75" />
                 ) : (
-                  <ChevronRight className="w-4 h-4" />
+                  <ChevronRight className="w-3.5 h-3.5 opacity-75" />
                 )}
               </button>
             )}

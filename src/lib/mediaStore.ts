@@ -100,6 +100,21 @@ export async function deleteAttachment(id: string): Promise<void> {
   notifyListeners();
 }
 
+export async function clearAllAttachments(): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Could not clear attachments.'));
+    });
+    notifyListeners();
+  } catch {
+    // Ignore if IndexedDB is unavailable or blocked
+  }
+}
+
 export async function getAllAttachmentCounts(): Promise<Record<string, number>> {
   try {
     const db = await openDB();

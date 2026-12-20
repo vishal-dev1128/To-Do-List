@@ -34,46 +34,43 @@ import { playSound, setSoundEnabled } from '../lib/audio';
 import { setHapticsEnabled, triggerHaptic } from '../lib/haptics';
 import { applyThemeToDocument, resolveEffectiveThemeId, THEME_MAP } from '../lib/themes';
 import { useSystemDarkMode } from './useSystemDarkMode';
+import {
+  CORRUPT_BACKUP_KEYS,
+  CURRENT_SCHEMA_VERSION,
+  LEGACY_STORAGE_KEYS,
+  STORAGE_KEYS,
+  getActiveCorruptBackupKeys,
+  mergeCategories,
+  mergeTasks,
+  normalizeTaskRecord,
+  parseAndValidateBackup,
+  probeStorageAvailability,
+  readVersioned,
+  requestPersistentStorage,
+  subscribeStorageEvent,
+  subscribeStorageStatus,
+  validateCategoryArray,
+  validateCompletionLog,
+  validateTaskArray,
+  writeVersioned,
+  type PersistentStorageStatus,
+  type StorageAvailabilityStatus,
+} from '../lib/storageService';
 import type {
   AppearanceMode,
   AppPreferences,
   Category,
+  DailyPlanEntry,
   Priority,
   RecurrenceRule,
+  SavedFilter,
   Subtask,
   SyncState,
   Task,
   TaskStatus,
   ThemeId,
+  TimeBlock,
 } from '../types';
-
-const STORAGE_KEYS = {
-  tasks: 'vela_tasks_v1',
-  categories: 'vela_categories_v1',
-  prefs: 'ace_prefs_v2',
-  spaceId: 'vela_space_id_v1',
-  spaceTitle: 'ace_space_title_v2',
-  completionLog: 'ace_completion_log_v1',
-};
-
-function readJSON<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw);
-    return parsed == null ? fallback : (parsed as T);
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJSON<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
 
 function toMillis(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -83,6 +80,23 @@ function toMillis(val: unknown): number {
     return typeof s === 'number' ? s * 1000 : Date.now();
   }
   return Date.now();
+}
+
+function isRateOrQuotaError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('rate exceeded') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('429')
+  );
 }
 
 function sanitizeSubtasks(subtasks: Subtask[]): Subtask[] {
@@ -97,27 +111,41 @@ function sanitizeSubtasks(subtasks: Subtask[]): Subtask[] {
 }
 
 function normalizeTask(raw: Partial<Task>): Task {
-  const validRecurrence: RecurrenceRule =
-    raw.recurrence && ['none', 'daily', 'weekdays', 'weekly', 'monthly'].includes(raw.recurrence)
-      ? raw.recurrence
-      : 'none';
-  return {
-    id: typeof raw.id === 'string' && raw.id ? raw.id : generateId('task'),
-    title: typeof raw.title === 'string' ? raw.title : 'Untitled',
-    notes: typeof raw.notes === 'string' ? raw.notes : '',
-    status: (raw.status as TaskStatus) || 'todo',
-    priority: (raw.priority as Priority) || 'medium',
-    categoryId: typeof raw.categoryId === 'string' && raw.categoryId ? raw.categoryId : 'cat_inbox',
-    dueDate: typeof raw.dueDate === 'string' ? raw.dueDate : '',
-    order: typeof raw.order === 'number' && Number.isFinite(raw.order) ? raw.order : 0,
-    subtasks: Array.isArray(raw.subtasks) ? raw.subtasks : [],
-    recurrence: validRecurrence,
-    reminderAt: typeof raw.reminderAt === 'string' ? raw.reminderAt.slice(0, 32) : '',
-    tags: sanitizeTags(raw.tags),
-    completedAt: typeof raw.completedAt === 'number' ? raw.completedAt : null,
-    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
-    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
-  };
+  return (
+    normalizeTaskRecord(raw) ?? {
+      id: generateId('task'),
+      title: 'Untitled',
+      notes: '',
+      status: 'todo',
+      priority: 'medium',
+      categoryId: 'cat_inbox',
+      dueDate: '',
+      order: 0,
+      subtasks: [],
+      recurrence: 'none',
+      reminderAt: '',
+      tags: [],
+      completedAt: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+  );
+}
+
+function validatePreferences(data: unknown): Partial<AppPreferences> | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  return data as Partial<AppPreferences>;
+}
+
+function validateSpaceId(data: unknown): string | null {
+  if (data === null) return null;
+  if (typeof data === 'string' && isValidSpaceId(data)) return data;
+  return null;
+}
+
+function validateSpaceTitle(data: unknown): string | null {
+  if (typeof data === 'string' && data.trim()) return data.trim().slice(0, 60);
+  return null;
 }
 
 function sanitizeTaskPayload(task: Task, isCreate: boolean) {
@@ -181,28 +209,105 @@ export interface NoticeItem {
   message: string;
 }
 
+export interface ExportBackupExtra {
+  dailyPlan?: {
+    plansByDate: Record<string, DailyPlanEntry>;
+    timeBlocks: TimeBlock[];
+  };
+  savedFilters?: SavedFilter[];
+}
+
+export interface ImportBackupResult {
+  ok: boolean;
+  count: number;
+  added?: number;
+  updated?: number;
+  mode?: 'merge' | 'replace';
+  error?: string;
+}
+
 export function useTaskStore(isOnline: boolean) {
-  const [tasks, setTasks] = useState<Task[]>(() =>
-    readJSON<Partial<Task>[]>(STORAGE_KEYS.tasks, createStarterTasks()).map(normalizeTask)
-  );
-  const [categories, setCategories] = useState<Category[]>(() =>
-    readJSON<Category[]>(STORAGE_KEYS.categories, createDefaultCategories())
-  );
-  const [completionLog, setCompletionLog] = useState<Record<string, number>>(() =>
-    readJSON<Record<string, number>>(STORAGE_KEYS.completionLog, createInitialCompletionLog())
+  // Synchronous lazy hydration snapshot so initial empty state can never overwrite saved data
+  const hydrationRef = useRef<{
+    tasks: ReturnType<typeof readVersioned<Task[]>>;
+    categories: ReturnType<typeof readVersioned<Category[]>>;
+    completionLog: ReturnType<typeof readVersioned<Record<string, number>>>;
+    prefs: ReturnType<typeof readVersioned<Partial<AppPreferences>>>;
+    prefsMerged: AppPreferences;
+    spaceId: ReturnType<typeof readVersioned<string | null>>;
+    spaceTitle: ReturnType<typeof readVersioned<string>>;
+    initialStatus: StorageAvailabilityStatus;
+  } | null>(null);
+
+  if (!hydrationRef.current) {
+    const initialStatus = probeStorageAvailability();
+    const tasksRead = readVersioned<Task[]>({
+      key: STORAGE_KEYS.tasks,
+      legacyKeys: LEGACY_STORAGE_KEYS.tasks,
+      corruptBackupKey: CORRUPT_BACKUP_KEYS.tasks,
+      fallback: () => createStarterTasks().map(normalizeTask),
+      validate: validateTaskArray,
+    });
+    const categoriesRead = readVersioned<Category[]>({
+      key: STORAGE_KEYS.categories,
+      legacyKeys: LEGACY_STORAGE_KEYS.categories,
+      corruptBackupKey: CORRUPT_BACKUP_KEYS.categories,
+      fallback: () => createDefaultCategories(),
+      validate: validateCategoryArray,
+    });
+    const completionLogRead = readVersioned<Record<string, number>>({
+      key: STORAGE_KEYS.completionLog,
+      corruptBackupKey: CORRUPT_BACKUP_KEYS.completionLog,
+      fallback: () => createInitialCompletionLog(),
+      validate: validateCompletionLog,
+    });
+    const prefsRead = readVersioned<Partial<AppPreferences>>({
+      key: STORAGE_KEYS.prefs,
+      corruptBackupKey: CORRUPT_BACKUP_KEYS.prefs,
+      fallback: () => ({}),
+      validate: validatePreferences,
+    });
+    const prefsMerged: AppPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...prefsRead.value,
+    };
+    if (!prefsRead.value.appearanceMode && prefsRead.value.themeId) {
+      prefsMerged.appearanceMode = THEME_MAP[prefsRead.value.themeId]?.mode ?? 'system';
+    }
+    const spaceIdRead = readVersioned<string | null>({
+      key: STORAGE_KEYS.spaceId,
+      legacyKeys: LEGACY_STORAGE_KEYS.spaceId,
+      corruptBackupKey: CORRUPT_BACKUP_KEYS.spaceId,
+      fallback: () => null,
+      validate: (val) => (val === null ? null : validateSpaceId(val)),
+    });
+    const spaceTitleRead = readVersioned<string>({
+      key: STORAGE_KEYS.spaceTitle,
+      corruptBackupKey: CORRUPT_BACKUP_KEYS.spaceTitle,
+      fallback: () => 'My ACE Space',
+      validate: validateSpaceTitle,
+    });
+    hydrationRef.current = {
+      tasks: tasksRead,
+      categories: categoriesRead,
+      completionLog: completionLogRead,
+      prefs: prefsRead,
+      prefsMerged,
+      spaceId: spaceIdRead,
+      spaceTitle: spaceTitleRead,
+      initialStatus,
+    };
+  }
+
+  const initial = hydrationRef.current;
+
+  const [tasks, setTasks] = useState<Task[]>(() => initial.tasks.value);
+  const [categories, setCategories] = useState<Category[]>(() => initial.categories.value);
+  const [completionLog, setCompletionLog] = useState<Record<string, number>>(
+    () => initial.completionLog.value
   );
   const systemIsDark = useSystemDarkMode();
-  const [preferences, setPreferences] = useState<AppPreferences>(() => {
-    const saved = readJSON<Partial<AppPreferences>>(STORAGE_KEYS.prefs, {});
-    const merged: AppPreferences = {
-      ...DEFAULT_PREFERENCES,
-      ...saved,
-    };
-    if (!saved.appearanceMode && saved.themeId) {
-      merged.appearanceMode = THEME_MAP[saved.themeId]?.mode ?? 'system';
-    }
-    return merged;
-  });
+  const [preferences, setPreferences] = useState<AppPreferences>(() => initial.prefsMerged);
   const resolvedThemeId = resolveEffectiveThemeId(
     preferences.themeId,
     preferences.appearanceMode,
@@ -210,12 +315,21 @@ export function useTaskStore(isOnline: boolean) {
   );
   const [undoItem, setUndoItem] = useState<DeletedUndoItem | null>(null);
   const [notice, setNotice] = useState<NoticeItem | null>(null);
+  const [storageStatus, setStorageStatus] = useState<StorageAvailabilityStatus>(
+    () => initial.initialStatus
+  );
+  const [persistentStatus, setPersistentStatus] =
+    useState<PersistentStorageStatus>('not_persisted');
+  const [corruptBackupKeys, setCorruptBackupKeys] = useState<string[]>(() =>
+    getActiveCorruptBackupKeys()
+  );
+  const [storageWarningDismissed, setStorageWarningDismissed] = useState(false);
 
   const [sync, setSync] = useState<SyncState>(() => {
     const fromHash = extractSpaceIdFromHash();
-    const stored = readJSON<string | null>(STORAGE_KEYS.spaceId, null);
+    const stored = initial.spaceId.value;
     const activeSpace = fromHash || (stored && isValidSpaceId(stored) ? stored : null);
-    const storedTitle = readJSON<string>(STORAGE_KEYS.spaceTitle, 'My ACE Space');
+    const storedTitle = initial.spaceTitle.value || 'My ACE Space';
     return {
       spaceId: activeSpace,
       spaceTitle: storedTitle,
@@ -225,12 +339,30 @@ export function useTaskStore(isOnline: boolean) {
     };
   });
 
+  const isHydratedRef = useRef(false);
+  const cloudBackoffUntilRef = useRef<number>(0);
+  const rateNoticeShownRef = useRef<boolean>(false);
+  const skipTasksWriteRef = useRef(initial.tasks.recoveredFromCorruption);
+  const skipCategoriesWriteRef = useRef(initial.categories.recoveredFromCorruption);
+  const skipLogWriteRef = useRef(initial.completionLog.recoveredFromCorruption);
+  const skipPrefsWriteRef = useRef(initial.prefs.recoveredFromCorruption);
+  const skipSpaceWriteRef = useRef(
+    initial.spaceId.recoveredFromCorruption || initial.spaceTitle.recoveredFromCorruption
+  );
+  const crossTabTasksRef = useRef(false);
+  const crossTabCatsRef = useRef(false);
+  const crossTabLogRef = useRef(false);
+  const crossTabPrefsRef = useRef(false);
+  const corruptNoticeShownRef = useRef(false);
+
   const undoTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
   const categoriesRef = useRef(categories);
   categoriesRef.current = categories;
+  const completionLogRef = useRef(completionLog);
+  completionLogRef.current = completionLog;
   const syncRef = useRef(sync);
   syncRef.current = sync;
 
@@ -247,6 +379,79 @@ export function useTaskStore(isOnline: boolean) {
     setNotice(null);
   }, []);
 
+  const dismissStorageWarning = useCallback(() => {
+    setStorageWarningDismissed(true);
+  }, []);
+
+  // Mark hydration complete, request persistent storage, and subscribe to storage health
+  useEffect(() => {
+    isHydratedRef.current = true;
+    const unsubStatus = subscribeStorageStatus((next) => {
+      setStorageStatus(next);
+      if (next !== 'available') {
+        setStorageWarningDismissed(false);
+      }
+    });
+    void requestPersistentStorage().then((res) => {
+      setPersistentStatus(res);
+    });
+
+    if (initial.tasks.recoveredFromCorruption && !corruptNoticeShownRef.current) {
+      corruptNoticeShownRef.current = true;
+      setCorruptBackupKeys(getActiveCorruptBackupKeys());
+      showNotice('Recovered safely from unreadable data — backup preserved in Settings.');
+    }
+
+    return () => {
+      unsubStatus();
+    };
+  }, [initial.tasks.recoveredFromCorruption, showNotice]);
+
+  // Cross-tab synchronization via window storage event
+  useEffect(() => {
+    return subscribeStorageEvent(
+      [
+        STORAGE_KEYS.tasks,
+        STORAGE_KEYS.categories,
+        STORAGE_KEYS.completionLog,
+        STORAGE_KEYS.prefs,
+      ],
+      (evt) => {
+        if (evt.key === STORAGE_KEYS.tasks) {
+          const valid = validateTaskArray(evt.data);
+          if (!valid) return;
+          crossTabTasksRef.current = true;
+          skipTasksWriteRef.current = false;
+          setTasks(valid);
+          return;
+        }
+        if (evt.key === STORAGE_KEYS.categories) {
+          const valid = validateCategoryArray(evt.data);
+          if (!valid) return;
+          crossTabCatsRef.current = true;
+          skipCategoriesWriteRef.current = false;
+          setCategories(valid);
+          return;
+        }
+        if (evt.key === STORAGE_KEYS.completionLog) {
+          const valid = validateCompletionLog(evt.data);
+          if (!valid) return;
+          crossTabLogRef.current = true;
+          skipLogWriteRef.current = false;
+          setCompletionLog(valid);
+          return;
+        }
+        if (evt.key === STORAGE_KEYS.prefs) {
+          const valid = validatePreferences(evt.data);
+          if (!valid) return;
+          crossTabPrefsRef.current = true;
+          skipPrefsWriteRef.current = false;
+          setPreferences((prev) => ({ ...prev, ...valid }));
+        }
+      }
+    );
+  }, []);
+
   // Apply resolved theme, blur, motion, sound & haptics immediately
   useEffect(() => {
     applyThemeToDocument(
@@ -256,26 +461,69 @@ export function useTaskStore(isOnline: boolean) {
     );
     setSoundEnabled(preferences.soundEnabled);
     setHapticsEnabled(preferences.hapticsEnabled);
-    writeJSON(STORAGE_KEYS.prefs, preferences);
-  }, [preferences, resolvedThemeId]);
+    if (!isHydratedRef.current) return;
+    if (crossTabPrefsRef.current) {
+      crossTabPrefsRef.current = false;
+      return;
+    }
+    if (skipPrefsWriteRef.current) {
+      if (preferences === initial.prefsMerged) return;
+      skipPrefsWriteRef.current = false;
+    }
+    writeVersioned(STORAGE_KEYS.prefs, preferences, CURRENT_SCHEMA_VERSION);
+  }, [preferences, resolvedThemeId, initial.prefsMerged]);
 
-  // Persist locally on every change (offline-first instant backup)
+  // Persist locally on every change (StrictMode-safe hydration guard + corrupt recovery guard)
   useEffect(() => {
-    writeJSON(STORAGE_KEYS.tasks, tasks);
-  }, [tasks]);
+    if (!isHydratedRef.current) return;
+    if (crossTabTasksRef.current) {
+      crossTabTasksRef.current = false;
+      return;
+    }
+    if (skipTasksWriteRef.current) {
+      if (tasks === initial.tasks.value) return;
+      skipTasksWriteRef.current = false;
+    }
+    writeVersioned(STORAGE_KEYS.tasks, tasks, CURRENT_SCHEMA_VERSION);
+  }, [tasks, initial.tasks.value]);
 
   useEffect(() => {
-    writeJSON(STORAGE_KEYS.categories, categories);
-  }, [categories]);
+    if (!isHydratedRef.current) return;
+    if (crossTabCatsRef.current) {
+      crossTabCatsRef.current = false;
+      return;
+    }
+    if (skipCategoriesWriteRef.current) {
+      if (categories === initial.categories.value) return;
+      skipCategoriesWriteRef.current = false;
+    }
+    writeVersioned(STORAGE_KEYS.categories, categories, CURRENT_SCHEMA_VERSION);
+  }, [categories, initial.categories.value]);
 
   useEffect(() => {
-    writeJSON(STORAGE_KEYS.completionLog, completionLog);
-  }, [completionLog]);
+    if (!isHydratedRef.current) return;
+    if (crossTabLogRef.current) {
+      crossTabLogRef.current = false;
+      return;
+    }
+    if (skipLogWriteRef.current) {
+      if (completionLog === initial.completionLog.value) return;
+      skipLogWriteRef.current = false;
+    }
+    writeVersioned(STORAGE_KEYS.completionLog, completionLog, CURRENT_SCHEMA_VERSION);
+  }, [completionLog, initial.completionLog.value]);
 
   // Persist space ID & update hash
   useEffect(() => {
-    writeJSON(STORAGE_KEYS.spaceId, sync.spaceId);
-    writeJSON(STORAGE_KEYS.spaceTitle, sync.spaceTitle);
+    const unchangedRecoveredSpace =
+      skipSpaceWriteRef.current &&
+      sync.spaceId === initial.spaceId.value &&
+      sync.spaceTitle === initial.spaceTitle.value;
+    if (isHydratedRef.current && !unchangedRecoveredSpace) {
+      skipSpaceWriteRef.current = false;
+      writeVersioned(STORAGE_KEYS.spaceId, sync.spaceId, CURRENT_SCHEMA_VERSION);
+      writeVersioned(STORAGE_KEYS.spaceTitle, sync.spaceTitle, CURRENT_SCHEMA_VERSION);
+    }
     if (sync.spaceId) {
       if (!window.location.hash.includes(sync.spaceId)) {
         window.history.replaceState(null, '', `#space=${sync.spaceId}`);
@@ -283,7 +531,7 @@ export function useTaskStore(isOnline: boolean) {
     } else if (window.location.hash.includes('space=')) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-  }, [sync.spaceId, sync.spaceTitle]);
+  }, [sync.spaceId, sync.spaceTitle, initial.spaceId.value, initial.spaceTitle.value]);
 
   // Handle online/offline reflection on sync state
   useEffect(() => {
@@ -341,10 +589,16 @@ export function useTaskStore(isOnline: boolean) {
       },
       (err) => {
         if (!active) return;
+        const limited = isRateOrQuotaError(err);
+        if (limited) {
+          cloudBackoffUntilRef.current = Date.now() + 60_000;
+        }
         setSync((prev) => ({
           ...prev,
           status: 'error',
-          errorMessage: 'Could not sync workspace metadata.',
+          errorMessage: limited
+            ? 'Cloud rate/quota limit reached. All changes are safely kept locally.'
+            : 'Could not sync workspace metadata.',
         }));
         try {
           handleFirestoreError(err, OperationType.GET, spacePath);
@@ -380,6 +634,10 @@ export function useTaskStore(isOnline: boolean) {
           });
         });
         remoteTasks.sort((a, b) => a.order - b.order || b.createdAt - a.createdAt);
+        // Never overwrite non-empty local tasks with an empty cold-cache snapshot before server confirms
+        if (snap.metadata.fromCache && remoteTasks.length === 0 && tasksRef.current.length > 0) {
+          return;
+        }
         setTasks(remoteTasks);
         setSync((prev) => ({
           ...prev,
@@ -389,6 +647,14 @@ export function useTaskStore(isOnline: boolean) {
       },
       (err) => {
         if (!active) return;
+        if (isRateOrQuotaError(err)) {
+          cloudBackoffUntilRef.current = Date.now() + 60_000;
+          setSync((prev) => ({
+            ...prev,
+            status: 'error',
+            errorMessage: 'Cloud rate/quota limit reached. All changes are safely kept locally.',
+          }));
+        }
         try {
           handleFirestoreError(err, OperationType.LIST, tasksPath);
         } catch {
@@ -419,6 +685,9 @@ export function useTaskStore(isOnline: boolean) {
       },
       (err) => {
         if (!active) return;
+        if (isRateOrQuotaError(err)) {
+          cloudBackoffUntilRef.current = Date.now() + 60_000;
+        }
         try {
           handleFirestoreError(err, OperationType.LIST, catsPath);
         } catch {
@@ -435,17 +704,33 @@ export function useTaskStore(isOnline: boolean) {
     };
   }, [sync.spaceId]);
 
-  // Helper to safely run cloud mutations without blocking offline UI
+  // Helper to safely run cloud mutations with rate/quota cooldown backoff
   const runCloudWrite = useCallback(
     async (op: OperationType, path: string, fn: () => Promise<void>) => {
       if (!syncRef.current.spaceId) return;
+      if (Date.now() < cloudBackoffUntilRef.current) {
+        return;
+      }
       try {
         await fn();
+        rateNoticeShownRef.current = false;
       } catch (err) {
+        const limited = isRateOrQuotaError(err);
+        if (limited) {
+          cloudBackoffUntilRef.current = Date.now() + 60_000;
+          if (!rateNoticeShownRef.current) {
+            rateNoticeShownRef.current = true;
+            showNotice('Cloud rate limit hit — paused sync for 60s. Changes saved locally.');
+          }
+        }
         setSync((prev) => ({
           ...prev,
           status: navigator.onLine ? 'error' : 'offline',
-          errorMessage: navigator.onLine ? 'Cloud write failed. Changes kept locally.' : null,
+          errorMessage: limited
+            ? 'Cloud rate/quota limit reached — paused briefly. Changes kept locally.'
+            : navigator.onLine
+            ? 'Cloud write failed. Changes kept locally.'
+            : null,
         }));
         try {
           handleFirestoreError(err, op, path);
@@ -454,7 +739,7 @@ export function useTaskStore(isOnline: boolean) {
         }
       }
     },
-    []
+    [showNotice]
   );
 
   // Create a brand new zero-login Cloud Sync Space and upload current local data
@@ -600,15 +885,13 @@ export function useTaskStore(isOnline: boolean) {
   // Preferences updates
   const updatePreferences = useCallback(
     (patch: Partial<AppPreferences>) => {
-      setPreferences((prev) => {
-        const next = { ...prev, ...patch };
-        return next;
-      });
+      const themeChanged = Boolean(patch.themeId && patch.themeId !== preferences.themeId);
+      setPreferences((prev) => ({ ...prev, ...patch }));
       if (patch.themeId) {
         playSound('theme');
         triggerHaptic('select');
         const sid = syncRef.current.spaceId;
-        if (sid) {
+        if (sid && themeChanged) {
           void runCloudWrite(OperationType.UPDATE, `syncSpaces/${sid}`, async () => {
             await updateDoc(doc(db, 'syncSpaces', sid), {
               themeId: patch.themeId,
@@ -618,7 +901,7 @@ export function useTaskStore(isOnline: boolean) {
         }
       }
     },
-    [runCloudWrite]
+    [runCloudWrite, preferences.themeId]
   );
 
   // Task CRUD
@@ -681,12 +964,59 @@ export function useTaskStore(isOnline: boolean) {
     [runCloudWrite]
   );
 
+  const recordCompletion = useCallback((delta: number) => {
+    const key = todayISO();
+    setCompletionLog((prev) => {
+      const nextCount = Math.max(0, (prev[key] || 0) + delta);
+      return { ...prev, [key]: nextCount };
+    });
+  }, []);
+
   const updateTask = useCallback(
     (taskId: string, patch: Partial<Omit<Task, 'id' | 'createdAt'>>) => {
       let updated: Task | null = null;
+      let rolledOverNextDue: string | null = null;
+      let completionDelta = 0;
+      const now = Date.now();
+
       setTasks((prev) =>
         prev.map((t) => {
           if (t.id !== taskId) return t;
+
+          const effectiveRecurrence = patch.recurrence ?? t.recurrence ?? 'none';
+          const completingNow = patch.status === 'done' && t.status !== 'done';
+          const reopeningNow =
+            patch.status !== undefined && patch.status !== 'done' && t.status === 'done';
+
+          // Recurring rollover when marked Done from any status picker (e.g., TaskInspector)
+          if (completingNow && effectiveRecurrence !== 'none') {
+            const baseDue = patch.dueDate !== undefined ? patch.dueDate : t.dueDate;
+            const baseReminder = patch.reminderAt !== undefined ? patch.reminderAt : t.reminderAt;
+            const baseSubtasks = patch.subtasks !== undefined ? patch.subtasks : t.subtasks;
+            const nextDue = nextOccurrenceISO(baseDue, effectiveRecurrence);
+            const nextReminder = baseReminder ? advanceReminder(baseReminder, nextDue) : '';
+            rolledOverNextDue = nextDue;
+            completionDelta = 1;
+            updated = {
+              ...t,
+              ...patch,
+              title: patch.title !== undefined ? patch.title.slice(0, 200) : t.title,
+              notes: patch.notes !== undefined ? patch.notes.slice(0, 4000) : t.notes,
+              status: 'todo',
+              recurrence: effectiveRecurrence,
+              dueDate: nextDue,
+              reminderAt: nextReminder.slice(0, 32),
+              subtasks: sanitizeSubtasks(baseSubtasks.map((s) => ({ ...s, completed: false }))),
+              tags: patch.tags !== undefined ? sanitizeTags(patch.tags) : t.tags,
+              completedAt: now,
+              updatedAt: now,
+            };
+            return updated;
+          }
+
+          if (completingNow) completionDelta = 1;
+          else if (reopeningNow) completionDelta = -1;
+
           updated = {
             ...t,
             ...patch,
@@ -695,11 +1025,26 @@ export function useTaskStore(isOnline: boolean) {
             subtasks: patch.subtasks !== undefined ? sanitizeSubtasks(patch.subtasks) : t.subtasks,
             tags: patch.tags !== undefined ? sanitizeTags(patch.tags) : t.tags,
             reminderAt: patch.reminderAt !== undefined ? patch.reminderAt.slice(0, 32) : t.reminderAt,
-            updatedAt: Date.now(),
+            completedAt:
+              patch.completedAt !== undefined
+                ? patch.completedAt
+                : completingNow
+                ? now
+                : reopeningNow
+                ? null
+                : t.completedAt,
+            updatedAt: now,
           };
           return updated;
         })
       );
+
+      if (completionDelta !== 0) {
+        recordCompletion(completionDelta);
+      }
+      if (rolledOverNextDue) {
+        showNotice(`Completed — next due ${formatDueDate(rolledOverNextDue).label}`);
+      }
 
       if (updated) {
         const taskToSync = updated as Task;
@@ -729,59 +1074,31 @@ export function useTaskStore(isOnline: boolean) {
         }
       }
     },
-    [runCloudWrite]
+    [runCloudWrite, recordCompletion, showNotice]
   );
-
-  const recordCompletion = useCallback((delta: number) => {
-    const key = todayISO();
-    setCompletionLog((prev) => {
-      const nextCount = Math.max(0, (prev[key] || 0) + delta);
-      return { ...prev, [key]: nextCount };
-    });
-  }, []);
 
   const toggleTaskComplete = useCallback(
     (taskId: string) => {
       const target = tasksRef.current.find((t) => t.id === taskId);
       if (!target) return;
 
-      // Recurring task rollover: log completion today and advance schedule
-      if (target.status !== 'done' && target.recurrence && target.recurrence !== 'none') {
-        const nextDue = nextOccurrenceISO(target.dueDate, target.recurrence);
-        const nextReminder = target.reminderAt
-          ? advanceReminder(target.reminderAt, nextDue)
-          : '';
-        const resetSubtasks = target.subtasks.map((s) => ({ ...s, completed: false }));
-        updateTask(taskId, {
-          status: 'todo',
-          dueDate: nextDue,
-          reminderAt: nextReminder,
-          subtasks: resetSubtasks,
-          completedAt: Date.now(),
-        });
-        recordCompletion(1);
-        playSound('complete');
-        triggerHaptic('complete');
-        showNotice(`Completed — next due ${formatDueDate(nextDue).label}`);
-        return;
-      }
-
+      const isRecurringCompletion =
+        target.status !== 'done' && Boolean(target.recurrence && target.recurrence !== 'none');
       const nextStatus: TaskStatus = target.status === 'done' ? 'todo' : 'done';
       updateTask(taskId, {
         status: nextStatus,
         completedAt: nextStatus === 'done' ? Date.now() : null,
       });
-      if (nextStatus === 'done') {
-        recordCompletion(1);
+
+      if (isRecurringCompletion || nextStatus === 'done') {
         playSound('complete');
         triggerHaptic('complete');
       } else {
-        recordCompletion(-1);
         playSound('uncomplete');
         triggerHaptic('tap');
       }
     },
-    [updateTask, recordCompletion, showNotice]
+    [updateTask]
   );
 
   const deleteTask = useCallback(
@@ -868,22 +1185,77 @@ export function useTaskStore(isOnline: boolean) {
       if (updates.length === 0) return;
       const map = new Map(updates.map((u) => [u.id, u]));
       const changed: Task[] = [];
+      let completionDelta = 0;
+      const rolledOverNotices: string[] = [];
+      const now = Date.now();
       setTasks((prev) => {
         const next = prev.map((t) => {
           const u = map.get(t.id);
           if (!u) return t;
+          const isCompleting = Boolean(u.status === 'done' && t.status !== 'done');
+          const isReopening = Boolean(u.status && u.status !== 'done' && t.status === 'done');
+
+          // Dragging a recurring task into Done logs completion & advances schedule
+          if (isCompleting && t.recurrence && t.recurrence !== 'none') {
+            const nextDue = nextOccurrenceISO(t.dueDate, t.recurrence);
+            const nextReminder = t.reminderAt ? advanceReminder(t.reminderAt, nextDue) : '';
+            completionDelta += 1;
+            rolledOverNotices.push(formatDueDate(nextDue).label);
+            const updated: Task = {
+              ...t,
+              order: u.order,
+              status: 'todo',
+              dueDate: nextDue,
+              reminderAt: nextReminder,
+              subtasks: t.subtasks.map((s) => ({ ...s, completed: false })),
+              categoryId: u.categoryId ?? t.categoryId,
+              completedAt: now,
+              updatedAt: now,
+            };
+            changed.push(updated);
+            return updated;
+          }
+
+          const nextStatus = u.status ?? t.status;
+          const nextCategoryId = u.categoryId ?? t.categoryId;
+          // Skip untouched tasks so reordering 1 card doesn't burn batch writes for the whole column
+          if (t.order === u.order && t.status === nextStatus && t.categoryId === nextCategoryId) {
+            return t;
+          }
+          let nextCompletedAt = t.completedAt;
+          if (isCompleting) {
+            nextCompletedAt = now;
+            completionDelta += 1;
+          } else if (isReopening) {
+            nextCompletedAt = null;
+            completionDelta -= 1;
+          }
           const updated: Task = {
             ...t,
             order: u.order,
-            status: u.status ?? t.status,
-            categoryId: u.categoryId ?? t.categoryId,
-            updatedAt: Date.now(),
+            status: nextStatus,
+            categoryId: nextCategoryId,
+            completedAt: nextCompletedAt,
+            updatedAt: now,
           };
           changed.push(updated);
           return updated;
         });
-        return next.sort((a, b) => a.order - b.order || b.createdAt - a.createdAt);
+        return changed.length > 0
+          ? next.sort((a, b) => a.order - b.order || b.createdAt - a.createdAt)
+          : prev;
       });
+
+      if (completionDelta !== 0) {
+        recordCompletion(completionDelta);
+      }
+      if (rolledOverNotices.length > 0) {
+        showNotice(
+          rolledOverNotices.length === 1
+            ? `Completed — next due ${rolledOverNotices[0]}`
+            : `Completed ${rolledOverNotices.length} recurring tasks — next dates scheduled`
+        );
+      }
 
       const sid = syncRef.current.spaceId;
       if (sid && changed.length > 0) {
@@ -894,6 +1266,10 @@ export function useTaskStore(isOnline: boolean) {
               order: Math.max(-1000000, Math.min(1000000, t.order)),
               status: t.status,
               categoryId: t.categoryId,
+              dueDate: t.dueDate.slice(0, 32),
+              reminderAt: (t.reminderAt || '').slice(0, 32),
+              subtasks: sanitizeSubtasks(t.subtasks),
+              completedAt: typeof t.completedAt === 'number' ? t.completedAt : null,
               updatedAt: serverTimestamp(),
             });
           });
@@ -901,7 +1277,7 @@ export function useTaskStore(isOnline: boolean) {
         });
       }
     },
-    [runCloudWrite]
+    [runCloudWrite, recordCompletion, showNotice]
   );
 
   // Category CRUD
@@ -979,13 +1355,17 @@ export function useTaskStore(isOnline: boolean) {
   );
 
   // Import / Export helpers
-  const exportJSON = useCallback(() => {
+  const exportJSON = useCallback((extra?: ExportBackupExtra) => {
     const payload = {
       app: 'ACE',
-      version: 1,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      version: CURRENT_SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
       categories: categoriesRef.current,
       tasks: tasksRef.current,
+      completionLog: completionLogRef.current,
+      ...(extra?.dailyPlan ? { dailyPlan: extra.dailyPlan } : {}),
+      ...(extra?.savedFilters ? { savedFilters: extra.savedFilters } : {}),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1024,55 +1404,74 @@ export function useTaskStore(isOnline: boolean) {
   }, []);
 
   const importJSON = useCallback(
-    async (file: File): Promise<{ ok: boolean; count: number; error?: string }> => {
+    async (file: File, mode: 'merge' | 'replace' = 'merge'): Promise<ImportBackupResult> => {
       try {
         const text = await file.text();
-        const parsed = JSON.parse(text) as { tasks?: Task[]; categories?: Category[] };
-        if (!Array.isArray(parsed.tasks)) {
-          return { ok: false, count: 0, error: 'Invalid ACE backup file.' };
+        const parsed = parseAndValidateBackup(text);
+        if (!parsed.ok || !parsed.tasks) {
+          triggerHaptic('error');
+          return { ok: false, count: 0, mode, error: parsed.error || 'Invalid ACE backup file.' };
         }
-        const safeCats = Array.isArray(parsed.categories) && parsed.categories.length > 0
-          ? parsed.categories.slice(0, 40).map((c, i) => ({
-              id: (c.id || generateId('cat')).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
-              name: String(c.name || 'Category').slice(0, 40),
-              color: /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : '#38bdf8',
-              order: i,
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            }))
-          : categoriesRef.current;
 
-        const safeTasks = parsed.tasks.slice(0, 200).map((t, i) =>
-          normalizeTask({
+        let nextCats: Category[];
+        let nextTasks: Task[];
+        let addedCount = 0;
+        let updatedCount = 0;
+
+        if (mode === 'merge') {
+          const catMerge = parsed.categories
+            ? mergeCategories(categoriesRef.current, parsed.categories)
+            : { items: categoriesRef.current, added: 0, updated: 0, unchanged: 0 };
+          nextCats = catMerge.items;
+          const validCatIds = new Set(nextCats.map((c) => c.id));
+          const fallbackCatId = nextCats[0]?.id || 'cat_inbox';
+          const taskMerge = mergeTasks(tasksRef.current, parsed.tasks, validCatIds, fallbackCatId);
+          nextTasks = taskMerge.items;
+          addedCount = taskMerge.added;
+          updatedCount = taskMerge.updated;
+        } else {
+          nextCats =
+            parsed.categories && parsed.categories.length > 0
+              ? parsed.categories
+              : categoriesRef.current;
+          const validCatIds = new Set(nextCats.map((c) => c.id));
+          const fallbackCatId = nextCats[0]?.id || 'cat_inbox';
+          nextTasks = parsed.tasks.map((t, i) => ({
             ...t,
-            id: generateId('task'),
-            title: String(t.title || 'Untitled').slice(0, 200),
-            notes: String(t.notes || '').slice(0, 4000),
-            status: (['todo', 'in_progress', 'done'].includes(t.status) ? t.status : 'todo') as TaskStatus,
-            priority: (['urgent', 'high', 'medium', 'low'].includes(t.priority) ? t.priority : 'medium') as Priority,
-            categoryId: safeCats.some((c) => c.id === t.categoryId) ? t.categoryId : safeCats[0].id,
-            dueDate: typeof t.dueDate === 'string' ? t.dueDate.slice(0, 32) : '',
-            order: i,
-            subtasks: sanitizeSubtasks(Array.isArray(t.subtasks) ? t.subtasks : []),
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          })
-        );
+            categoryId: validCatIds.has(t.categoryId) ? t.categoryId : fallbackCatId,
+            order: Number.isFinite(t.order) ? t.order : i,
+          }));
+          addedCount = nextTasks.length;
+        }
 
-        setCategories(safeCats);
-        setTasks(safeTasks);
+        skipTasksWriteRef.current = false;
+        skipCategoriesWriteRef.current = false;
+        setCategories(nextCats);
+        setTasks(nextTasks);
+
+        if (parsed.completionLog) {
+          skipLogWriteRef.current = false;
+          setCompletionLog((prev) => {
+            if (mode === 'replace') return parsed.completionLog!;
+            const merged = { ...prev };
+            for (const [k, v] of Object.entries(parsed.completionLog!)) {
+              merged[k] = Math.max(merged[k] || 0, v);
+            }
+            return merged;
+          });
+        }
 
         const sid = syncRef.current.spaceId;
         if (sid) {
           await runCloudWrite(OperationType.WRITE, `syncSpaces/${sid}`, async () => {
             const batch = writeBatch(db);
-            safeCats.forEach((c) => {
+            nextCats.slice(0, 40).forEach((c) => {
               batch.set(
                 doc(db, 'syncSpaces', sid, 'categories', c.id),
                 sanitizeCategoryPayload(c, true)
               );
             });
-            safeTasks.slice(0, 100).forEach((t) => {
+            nextTasks.slice(0, 100).forEach((t) => {
               batch.set(
                 doc(db, 'syncSpaces', sid, 'tasks', t.id),
                 sanitizeTaskPayload(t, true)
@@ -1083,10 +1482,16 @@ export function useTaskStore(isOnline: boolean) {
         }
         playSound('sync');
         triggerHaptic('complete');
-        return { ok: true, count: safeTasks.length };
+        return {
+          ok: true,
+          count: mode === 'merge' ? addedCount + updatedCount : nextTasks.length,
+          added: addedCount,
+          updated: updatedCount,
+          mode,
+        };
       } catch {
         triggerHaptic('error');
-        return { ok: false, count: 0, error: 'Could not parse JSON file.' };
+        return { ok: false, count: 0, mode, error: 'Could not read JSON file.' };
       }
     },
     [runCloudWrite]
@@ -1102,6 +1507,11 @@ export function useTaskStore(isOnline: boolean) {
     sync,
     undoItem,
     notice,
+    storageStatus,
+    persistentStatus,
+    corruptBackupKeys,
+    storageWarningDismissed,
+    dismissStorageWarning,
     showNotice,
     dismissNotice,
     addTask,

@@ -1,7 +1,12 @@
 import type { SavedFilter, Task } from '../types';
 import { dateToISO } from './quickParse';
-
-const STORAGE_KEY = 'ace_saved_filters_v1';
+import {
+  CORRUPT_BACKUP_KEYS,
+  CURRENT_SCHEMA_VERSION,
+  STORAGE_KEYS,
+  readVersioned,
+  writeVersioned,
+} from './storageService';
 
 export function createDefaultSavedFilters(): SavedFilter[] {
   return [
@@ -30,27 +35,29 @@ export function createDefaultSavedFilters(): SavedFilter[] {
   ];
 }
 
+export function validateSavedFiltersArray(data: unknown): SavedFilter[] | null {
+  if (!Array.isArray(data)) return null;
+  return data.filter(
+    (f): f is SavedFilter =>
+      typeof f === 'object' && f !== null && typeof f.id === 'string' && typeof f.name === 'string'
+  );
+}
+
+export function loadSavedFiltersWithMeta() {
+  return readVersioned<SavedFilter[]>({
+    key: STORAGE_KEYS.savedFilters,
+    corruptBackupKey: CORRUPT_BACKUP_KEYS.savedFilters,
+    fallback: createDefaultSavedFilters,
+    validate: validateSavedFiltersArray,
+  });
+}
+
 export function loadSavedFilters(): SavedFilter[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createDefaultSavedFilters();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return createDefaultSavedFilters();
-    return parsed.filter(
-      (f): f is SavedFilter =>
-        typeof f === 'object' && f !== null && typeof f.id === 'string' && typeof f.name === 'string'
-    );
-  } catch {
-    return createDefaultSavedFilters();
-  }
+  return loadSavedFiltersWithMeta().value;
 }
 
 export function persistSavedFilters(filters: SavedFilter[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(filters));
-  } catch {
-    // ignore storage errors
-  }
+  writeVersioned(STORAGE_KEYS.savedFilters, filters, CURRENT_SCHEMA_VERSION);
 }
 
 function addDaysISO(baseISO: string, days: number): string {

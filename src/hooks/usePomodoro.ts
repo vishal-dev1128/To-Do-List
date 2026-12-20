@@ -8,10 +8,13 @@ import {
   setAmbientVolume,
   stopAmbientSound,
 } from '../lib/ambientAudio';
-
-const SETTINGS_KEY = 'ace_pomodoro_v1';
-const LOG_KEY = 'ace_pomodoro_log_v1';
-const PRESETS_KEY = 'ace_pomodoro_presets_v1';
+import {
+  CORRUPT_BACKUP_KEYS,
+  CURRENT_SCHEMA_VERSION,
+  STORAGE_KEYS,
+  readVersioned,
+  writeVersioned,
+} from '../lib/storageService';
 
 export const BUILT_IN_POMODORO_PRESETS: PomodoroPreset[] = [
   {
@@ -68,58 +71,81 @@ const BREAK_TIPS = [
   'Walk briefly around the room to reset your posture.',
 ];
 
-function readSettings(): PomodoroSettings {
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return DEFAULT_POMODORO_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<PomodoroSettings>;
-    return {
-      focusMinutes: clamp(parsed.focusMinutes, 5, 120, 25),
-      shortBreakMinutes: clamp(parsed.shortBreakMinutes, 1, 45, 5),
-      longBreakMinutes: clamp(parsed.longBreakMinutes, 5, 60, 15),
-      sessionsPerCycle: clamp(parsed.sessionsPerCycle, 2, 8, 4),
-      autoStartBreaks: Boolean(parsed.autoStartBreaks),
-      autoStartFocus: Boolean(parsed.autoStartFocus),
-      breakReminders: parsed.breakReminders !== undefined ? Boolean(parsed.breakReminders) : true,
-      pauseAudioOnBreak: parsed.pauseAudioOnBreak !== undefined ? Boolean(parsed.pauseAudioOnBreak) : true,
-    };
-  } catch {
-    return DEFAULT_POMODORO_SETTINGS;
-  }
+function validateSettings(data: unknown): PomodoroSettings | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const parsed = data as Partial<PomodoroSettings>;
+  return {
+    focusMinutes: clamp(parsed.focusMinutes, 5, 120, 25),
+    shortBreakMinutes: clamp(parsed.shortBreakMinutes, 1, 45, 5),
+    longBreakMinutes: clamp(parsed.longBreakMinutes, 5, 60, 15),
+    sessionsPerCycle: clamp(parsed.sessionsPerCycle, 2, 8, 4),
+    autoStartBreaks: Boolean(parsed.autoStartBreaks),
+    autoStartFocus: Boolean(parsed.autoStartFocus),
+    breakReminders: parsed.breakReminders !== undefined ? Boolean(parsed.breakReminders) : true,
+    pauseAudioOnBreak:
+      parsed.pauseAudioOnBreak !== undefined ? Boolean(parsed.pauseAudioOnBreak) : true,
+  };
 }
 
-function readCustomPresets(): PomodoroPreset[] {
-  try {
-    const raw = localStorage.getItem(PRESETS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is Partial<PomodoroPreset> => Boolean(item && typeof item === 'object'))
-      .map((item, idx) => ({
-        id: typeof item.id === 'string' && item.id.trim() ? item.id : `custom-${idx}`,
-        label:
-          typeof item.label === 'string' && item.label.trim()
-            ? item.label.trim().slice(0, 24)
-            : `${clamp(item.focusMinutes, 5, 120, 25)}/${clamp(item.shortBreakMinutes, 1, 45, 5)}`,
-        focusMinutes: clamp(item.focusMinutes, 5, 120, 25),
-        shortBreakMinutes: clamp(item.shortBreakMinutes, 1, 45, 5),
-        longBreakMinutes: clamp(item.longBreakMinutes, 5, 60, 15),
-        isCustom: true,
-      }));
-  } catch {
-    return [];
-  }
+function validateCustomPresets(data: unknown): PomodoroPreset[] | null {
+  if (!Array.isArray(data)) return null;
+  return data
+    .filter((item): item is Partial<PomodoroPreset> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id : `custom-${idx}`,
+      label:
+        typeof item.label === 'string' && item.label.trim()
+          ? item.label.trim().slice(0, 24)
+          : `${clamp(item.focusMinutes, 5, 120, 25)}/${clamp(item.shortBreakMinutes, 1, 45, 5)}`,
+      focusMinutes: clamp(item.focusMinutes, 5, 120, 25),
+      shortBreakMinutes: clamp(item.shortBreakMinutes, 1, 45, 5),
+      longBreakMinutes: clamp(item.longBreakMinutes, 5, 60, 15),
+      isCustom: true,
+    }));
 }
 
-function readLog(): DailyLog {
-  try {
-    const raw = localStorage.getItem(LOG_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as DailyLog;
-  } catch {
-    return {};
+function validateLog(data: unknown): DailyLog | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const out: DailyLog = {};
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const rec = v as { sessions?: unknown; minutes?: unknown };
+      if (typeof rec.sessions === 'number' && typeof rec.minutes === 'number') {
+        out[k] = {
+          sessions: Math.max(0, Math.round(rec.sessions)),
+          minutes: Math.max(0, Math.round(rec.minutes)),
+        };
+      }
+    }
   }
+  return out;
+}
+
+function readSettingsResult() {
+  return readVersioned<PomodoroSettings>({
+    key: STORAGE_KEYS.pomodoroSettings,
+    corruptBackupKey: CORRUPT_BACKUP_KEYS.pomodoroSettings,
+    fallback: () => DEFAULT_POMODORO_SETTINGS,
+    validate: validateSettings,
+  });
+}
+
+function readCustomPresetsResult() {
+  return readVersioned<PomodoroPreset[]>({
+    key: STORAGE_KEYS.pomodoroPresets,
+    corruptBackupKey: CORRUPT_BACKUP_KEYS.pomodoroPresets,
+    fallback: () => [],
+    validate: validateCustomPresets,
+  });
+}
+
+function readLogResult() {
+  return readVersioned<DailyLog>({
+    key: STORAGE_KEYS.pomodoroLog,
+    corruptBackupKey: CORRUPT_BACKUP_KEYS.pomodoroLog,
+    fallback: () => ({}),
+    validate: validateLog,
+  });
 }
 
 function clamp(val: unknown, min: number, max: number, fallback: number): number {
@@ -151,12 +177,26 @@ interface UsePomodoroOptions {
 }
 
 export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
-  const [settings, setSettings] = useState<PomodoroSettings>(() => readSettings());
-  const [customPresets, setCustomPresets] = useState<PomodoroPreset[]>(() => readCustomPresets());
-  const [log, setLog] = useState<DailyLog>(() => readLog());
+  const initialRef = useRef<{
+    settings: ReturnType<typeof readSettingsResult>;
+    presets: ReturnType<typeof readCustomPresetsResult>;
+    log: ReturnType<typeof readLogResult>;
+  } | null>(null);
+  if (!initialRef.current) {
+    initialRef.current = {
+      settings: readSettingsResult(),
+      presets: readCustomPresetsResult(),
+      log: readLogResult(),
+    };
+  }
+  const initial = initialRef.current;
+
+  const [settings, setSettings] = useState<PomodoroSettings>(() => initial.settings.value);
+  const [customPresets, setCustomPresets] = useState<PomodoroPreset[]>(() => initial.presets.value);
+  const [log, setLog] = useState<DailyLog>(() => initial.log.value);
   const [phase, setPhase] = useState<PomodoroPhase>('focus');
-  const [duration, setDuration] = useState<number>(() => readSettings().focusMinutes * 60);
-  const [remaining, setRemaining] = useState<number>(() => readSettings().focusMinutes * 60);
+  const [duration, setDuration] = useState<number>(() => initial.settings.value.focusMinutes * 60);
+  const [remaining, setRemaining] = useState<number>(() => initial.settings.value.focusMinutes * 60);
   const [running, setRunning] = useState(false);
   const [cycleCount, setCycleCount] = useState(0); // completed focus sessions in current cycle (0..sessionsPerCycle)
   const [linkedTaskId, setLinkedTaskId] = useState<string | null>(null);
@@ -164,6 +204,10 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
   const [volume, setVolume] = useState(0.35);
   const [reminder, setReminder] = useState<BreakReminder | null>(null);
 
+  const isHydratedRef = useRef(false);
+  const skipSettingsWriteRef = useRef(initial.settings.recoveredFromCorruption);
+  const skipPresetsWriteRef = useRef(initial.presets.recoveredFromCorruption);
+  const skipLogWriteRef = useRef(initial.log.recoveredFromCorruption);
   const endTimeRef = useRef<number | null>(null);
   const settingsRef = useRef(settings);
   const phaseRef = useRef(phase);
@@ -181,30 +225,37 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
   volumeRef.current = volume;
   onNotifyRef.current = onNotify;
 
+  useEffect(() => {
+    isHydratedRef.current = true;
+  }, []);
+
   // Persist settings, custom presets, and log
   useEffect(() => {
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    } catch {
-      // ignore quota
+    if (!isHydratedRef.current) return;
+    if (skipSettingsWriteRef.current) {
+      if (settings === initial.settings.value) return;
+      skipSettingsWriteRef.current = false;
     }
-  }, [settings]);
+    writeVersioned(STORAGE_KEYS.pomodoroSettings, settings, CURRENT_SCHEMA_VERSION);
+  }, [settings, initial.settings.value]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(PRESETS_KEY, JSON.stringify(customPresets));
-    } catch {
-      // ignore quota
+    if (!isHydratedRef.current) return;
+    if (skipPresetsWriteRef.current) {
+      if (customPresets === initial.presets.value) return;
+      skipPresetsWriteRef.current = false;
     }
-  }, [customPresets]);
+    writeVersioned(STORAGE_KEYS.pomodoroPresets, customPresets, CURRENT_SCHEMA_VERSION);
+  }, [customPresets, initial.presets.value]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(LOG_KEY, JSON.stringify(log));
-    } catch {
-      // ignore quota
+    if (!isHydratedRef.current) return;
+    if (skipLogWriteRef.current) {
+      if (log === initial.log.value) return;
+      skipLogWriteRef.current = false;
     }
-  }, [log]);
+    writeVersioned(STORAGE_KEYS.pomodoroLog, log, CURRENT_SCHEMA_VERSION);
+  }, [log, initial.log.value]);
 
   // Clean up audio only when unmounting the app root
   useEffect(() => {
@@ -584,6 +635,7 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
     isDirty,
     cycleCount,
     todayStats,
+    focusLog: log,
     linkedTaskId,
     ambient,
     volume,
