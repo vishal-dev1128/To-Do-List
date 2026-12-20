@@ -11,6 +11,7 @@ import {
   setAmbientVolume,
   stopAmbientSound,
 } from '../lib/ambientAudio';
+import { SlidingPillGroup } from './SlidingPillGroup';
 
 interface FocusOverlayProps {
   task: Task | null;
@@ -105,7 +106,7 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Exit focus mode"
-            className="absolute top-6 right-6 p-2.5 rounded-full liquid-glass hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+            className="absolute top-6 right-6 w-10 h-10 rounded-full glass-btn flex items-center justify-center"
             style={{ color: 'var(--text-primary)' }}
           >
             <X className="w-5 h-5" />
@@ -164,9 +165,15 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
             </div>
 
             {/* Duration Presets */}
-            <div
-              className="flex items-center gap-1 p-1 rounded-xl border"
+            <SlidingPillGroup
+              activeId={duration}
+              className="inline-flex items-center gap-1 p-1 rounded-full border"
               style={{ backgroundColor: 'var(--bg-glass)', borderColor: 'var(--border-glass)' }}
+              pillClassName="rounded-full"
+              pillStyle={{
+                backgroundColor: 'var(--accent)',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.22)',
+              }}
             >
               {PRESETS.map((p) => {
                 const active = duration === p.seconds;
@@ -174,6 +181,7 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                   <button
                     key={p.label}
                     type="button"
+                    data-pill-id={p.seconds}
                     onClick={() => {
                       setRunning(false);
                       setDuration(p.seconds);
@@ -181,9 +189,8 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                       playSound('click');
                       triggerHaptic('select');
                     }}
-                    className="px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors"
+                    className="relative z-10 px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors duration-200 active:scale-95"
                     style={{
-                      backgroundColor: active ? 'var(--accent)' : 'transparent',
                       color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
                     }}
                   >
@@ -191,7 +198,7 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                   </button>
                 );
               })}
-            </div>
+            </SlidingPillGroup>
 
             {/* Controls */}
             <div className="flex items-center gap-3">
@@ -203,8 +210,8 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                   playSound('click');
                 }}
                 aria-label="Reset timer"
-                className="w-12 h-12 rounded-full liquid-glass flex items-center justify-center hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-                style={{ color: 'var(--text-secondary)' }}
+                className="w-12 h-12 rounded-full glass-btn flex items-center justify-center"
+                style={{ color: 'var(--text-primary)' }}
               >
                 <RotateCcw className="w-5 h-5" />
               </button>
@@ -215,11 +222,7 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                   playSound('click');
                   triggerHaptic('select');
                 }}
-                className="h-12 px-8 rounded-full flex items-center gap-2 font-semibold text-sm shadow-lg transition-transform active:scale-95"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--accent-contrast)',
-                }}
+                className="h-12 px-8 rounded-full glass-btn-accent flex items-center gap-2 font-semibold text-sm"
               >
                 {running ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                 {running ? 'Pause' : 'Start Focus'}
@@ -233,7 +236,7 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                   onClose();
                 }}
                 aria-label="Complete task"
-                className="w-12 h-12 rounded-full liquid-glass flex items-center justify-center hover:bg-emerald-500/20 text-emerald-400 transition-colors"
+                className="w-12 h-12 rounded-full glass-btn flex items-center justify-center text-emerald-400"
               >
                 <Check className="w-5 h-5" strokeWidth={2.5} />
               </button>
@@ -260,18 +263,26 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                   />
                 )}
               </div>
-              <div className="grid grid-cols-5 gap-1">
+              <SlidingPillGroup
+                activeId={ambient}
+                className="grid grid-cols-4 sm:grid-cols-7 gap-1"
+                pillClassName="rounded-lg"
+                pillStyle={{
+                  backgroundColor: 'var(--accent)',
+                  boxShadow: '0 3px 10px rgba(0,0,0,0.22)',
+                }}
+              >
                 {AMBIENT_PRESETS.map((preset) => {
                   const active = ambient === preset.id;
                   return (
                     <button
                       key={preset.id}
                       type="button"
+                      data-pill-id={preset.id}
                       onClick={() => handleSelectAmbient(preset.id)}
                       title={preset.detail}
-                      className="py-1.5 rounded-lg text-[11px] font-medium transition-colors"
+                      className="relative z-10 py-1.5 rounded-lg text-[11px] font-semibold transition-colors duration-200 active:scale-95"
                       style={{
-                        backgroundColor: active ? 'var(--accent)' : 'transparent',
                         color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
                       }}
                     >
@@ -279,7 +290,7 @@ export const FocusOverlay: React.FC<FocusOverlayProps> = ({
                     </button>
                   );
                 })}
-              </div>
+              </SlidingPillGroup>
             </div>
 
             {/* Subtasks checklist */}

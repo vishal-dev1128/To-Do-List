@@ -113,10 +113,10 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Close smart filter dialog"
-                  className="p-2 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-                  style={{ color: 'var(--text-secondary)' }}
+                  className="w-9 h-9 rounded-full glass-btn flex items-center justify-center shrink-0"
+                  style={{ color: 'var(--text-primary)' }}
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
@@ -277,16 +277,15 @@ export const SmartFilterModal: React.FC<SmartFilterModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-3.5 py-2 rounded-xl text-xs font-medium border hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                  style={{ borderColor: 'var(--border-glass)', color: 'var(--text-secondary)' }}
+                  className="px-4 py-2 rounded-full glass-btn text-xs font-medium"
+                  style={{ color: 'var(--text-primary)' }}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={!name.trim()}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold disabled:opacity-45"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                  className="px-4 py-2 rounded-full glass-btn-accent text-xs font-semibold disabled:opacity-45"
                 >
                   Save Filter
                 </button>

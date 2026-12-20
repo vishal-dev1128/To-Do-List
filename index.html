@@ -25,9 +25,44 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,400;0,500;1,400&family=Manrope:wght@400;500;600;700;800&family=Space+Mono:ital,wght@0,400;0,700;1,400&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('ace_prefs_v2');
+          var prefs = raw ? JSON.parse(raw) : null;
+          var mode = prefs && prefs.appearanceMode ? prefs.appearanceMode : 'system';
+          var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && sysDark);
+          var t = prefs && prefs.themeId ? prefs.themeId : (isDark ? 'obsidian' : 'quartz');
+          var pairs = {
+            obsidian: ['obsidian', 'quartz'],
+            quartz: ['obsidian', 'quartz'],
+            aurora: ['aurora', 'glacier'],
+            glacier: ['aurora', 'glacier'],
+            ocean: ['ocean', 'rose'],
+            rose: ['ocean', 'rose']
+          };
+          var colors = {
+            obsidian: '#050505',
+            quartz: '#f5f4f0',
+            aurora: '#0e0e10',
+            glacier: '#f1f2f4',
+            ocean: '#07090d',
+            rose: '#f3efe8'
+          };
+          var pair = pairs[t] || pairs.obsidian;
+          var resolved = isDark ? pair[0] : pair[1];
+          var root = document.documentElement;
+          root.classList.toggle('dark', isDark);
+          root.classList.toggle('light', !isDark);
+          root.setAttribute('data-theme', resolved);
+          root.style.backgroundColor = colors[resolved] || '#050505';
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

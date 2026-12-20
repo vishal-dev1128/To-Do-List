@@ -32,8 +32,10 @@ import {
 } from '../lib/quickParse';
 import { playSound, setSoundEnabled } from '../lib/audio';
 import { setHapticsEnabled, triggerHaptic } from '../lib/haptics';
-import { applyThemeToDocument } from '../lib/themes';
+import { applyThemeToDocument, resolveEffectiveThemeId, THEME_MAP } from '../lib/themes';
+import { useSystemDarkMode } from './useSystemDarkMode';
 import type {
+  AppearanceMode,
   AppPreferences,
   Category,
   Priority,
@@ -58,7 +60,8 @@ function readJSON<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw);
+    return parsed == null ? fallback : (parsed as T);
   } catch {
     return fallback;
   }
@@ -188,10 +191,23 @@ export function useTaskStore(isOnline: boolean) {
   const [completionLog, setCompletionLog] = useState<Record<string, number>>(() =>
     readJSON<Record<string, number>>(STORAGE_KEYS.completionLog, createInitialCompletionLog())
   );
-  const [preferences, setPreferences] = useState<AppPreferences>(() => ({
-    ...DEFAULT_PREFERENCES,
-    ...readJSON<Partial<AppPreferences>>(STORAGE_KEYS.prefs, {}),
-  }));
+  const systemIsDark = useSystemDarkMode();
+  const [preferences, setPreferences] = useState<AppPreferences>(() => {
+    const saved = readJSON<Partial<AppPreferences>>(STORAGE_KEYS.prefs, {});
+    const merged: AppPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...saved,
+    };
+    if (!saved.appearanceMode && saved.themeId) {
+      merged.appearanceMode = THEME_MAP[saved.themeId]?.mode ?? 'system';
+    }
+    return merged;
+  });
+  const resolvedThemeId = resolveEffectiveThemeId(
+    preferences.themeId,
+    preferences.appearanceMode,
+    systemIsDark
+  );
   const [undoItem, setUndoItem] = useState<DeletedUndoItem | null>(null);
   const [notice, setNotice] = useState<NoticeItem | null>(null);
 
@@ -231,17 +247,17 @@ export function useTaskStore(isOnline: boolean) {
     setNotice(null);
   }, []);
 
-  // Apply theme, blur, motion, sound & haptics immediately
+  // Apply resolved theme, blur, motion, sound & haptics immediately
   useEffect(() => {
     applyThemeToDocument(
-      preferences.themeId,
+      resolvedThemeId,
       preferences.glassIntensity,
       preferences.reducedMotion
     );
     setSoundEnabled(preferences.soundEnabled);
     setHapticsEnabled(preferences.hapticsEnabled);
     writeJSON(STORAGE_KEYS.prefs, preferences);
-  }, [preferences]);
+  }, [preferences, resolvedThemeId]);
 
   // Persist locally on every change (offline-first instant backup)
   useEffect(() => {
@@ -1081,6 +1097,8 @@ export function useTaskStore(isOnline: boolean) {
     categories,
     completionLog,
     preferences,
+    resolvedThemeId,
+    systemIsDark,
     sync,
     undoItem,
     notice,

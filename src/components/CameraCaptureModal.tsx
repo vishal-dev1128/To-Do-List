@@ -173,7 +173,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Close camera"
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-white/70 hover:bg-white/10 transition-colors"
+                  className="w-8 h-8 rounded-full glass-btn flex items-center justify-center text-white"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -196,7 +196,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                         onClose();
                         onFallbackUpload();
                       }}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-white text-black"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full glass-btn-accent text-xs font-semibold"
                     >
                       <ImagePlus className="w-4 h-4" />
                       Choose or Use Device Camera
@@ -229,7 +229,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                         clearPreview();
                         playSound('click');
                       }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-medium text-white border border-white/20 hover:bg-white/10 transition-colors"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full glass-btn text-xs font-medium text-white"
                     >
                       <RotateCcw className="w-4 h-4" />
                       Retake
@@ -237,7 +237,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                     <button
                       type="button"
                       onClick={handleConfirm}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold bg-white text-black hover:opacity-90 transition-opacity"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full glass-btn-accent text-xs font-semibold"
                     >
                       <Check className="w-4 h-4" strokeWidth={2.5} />
                       Attach Photo
@@ -252,7 +252,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                         onFallbackUpload();
                       }}
                       aria-label="Upload from gallery"
-                      className="w-11 h-11 rounded-full border border-white/15 text-white/80 flex items-center justify-center hover:bg-white/10 transition-colors"
+                      className="w-11 h-11 rounded-full glass-btn text-white flex items-center justify-center"
                     >
                       <ImagePlus className="w-5 h-5" />
                     </button>
@@ -274,7 +274,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                         triggerHaptic('select');
                       }}
                       aria-label="Switch camera"
-                      className="w-11 h-11 rounded-full border border-white/15 text-white/80 flex items-center justify-center hover:bg-white/10 transition-colors"
+                      className="w-11 h-11 rounded-full glass-btn text-white flex items-center justify-center"
                     >
                       <RefreshCw className="w-4 h-4" />
                     </button>

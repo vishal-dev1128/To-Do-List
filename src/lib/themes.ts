@@ -1,4 +1,4 @@
-import type { Priority, TaskStatus, ThemeId, ThemeMeta } from '../types';
+import type { AppearanceMode, Priority, TaskStatus, ThemeId, ThemeMeta } from '../types';
 
 export const THEMES: ThemeMeta[] = [
   {
@@ -59,6 +59,27 @@ export const THEME_MAP: Record<ThemeId, ThemeMeta> = THEMES.reduce(
   {} as Record<ThemeId, ThemeMeta>
 );
 
+export const THEME_PAIR_MAP: Record<ThemeId, { dark: ThemeId; light: ThemeId }> = {
+  obsidian: { dark: 'obsidian', light: 'quartz' },
+  quartz: { dark: 'obsidian', light: 'quartz' },
+  aurora: { dark: 'aurora', light: 'glacier' },
+  glacier: { dark: 'aurora', light: 'glacier' },
+  ocean: { dark: 'ocean', light: 'rose' },
+  rose: { dark: 'ocean', light: 'rose' },
+};
+
+export function resolveEffectiveThemeId(
+  themeId: ThemeId,
+  appearanceMode: AppearanceMode | undefined,
+  systemIsDark: boolean
+): ThemeId {
+  const mode = appearanceMode ?? THEME_MAP[themeId]?.mode ?? 'dark';
+  const targetMode: 'dark' | 'light' =
+    mode === 'system' ? (systemIsDark ? 'dark' : 'light') : mode;
+  const pair = THEME_PAIR_MAP[themeId] ?? THEME_PAIR_MAP.obsidian;
+  return pair[targetMode];
+}
+
 export const PRIORITY_META: Record<
   Priority,
   { label: string; rank: number; color: string; bg: string }
@@ -113,11 +134,23 @@ export function applyThemeToDocument(
 ): void {
   const root = document.documentElement;
   const theme = THEME_MAP[themeId] ?? THEMES[0];
+  const prevTheme = root.getAttribute('data-theme');
+  if (prevTheme && prevTheme !== theme.id) {
+    root.classList.add('theme-morphing');
+    window.setTimeout(() => {
+      if (root.getAttribute('data-theme') === theme.id) {
+        root.classList.remove('theme-morphing');
+      }
+    }, 680);
+  }
+  root.style.removeProperty('background-color');
   root.setAttribute('data-theme', theme.id);
   if (theme.mode === 'dark') {
     root.classList.add('dark');
+    root.classList.remove('light');
   } else {
     root.classList.remove('dark');
+    root.classList.add('light');
   }
 
   const blurMap = {

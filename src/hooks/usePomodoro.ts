@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AmbientSound, PomodoroPhase, PomodoroSettings } from '../types';
+import type { AmbientSound, PomodoroPhase, PomodoroPreset, PomodoroSettings } from '../types';
 import { todayISO } from '../lib/quickParse';
 import { playSound } from '../lib/audio';
 import { triggerHaptic } from '../lib/haptics';
@@ -11,6 +11,31 @@ import {
 
 const SETTINGS_KEY = 'ace_pomodoro_v1';
 const LOG_KEY = 'ace_pomodoro_log_v1';
+const PRESETS_KEY = 'ace_pomodoro_presets_v1';
+
+export const BUILT_IN_POMODORO_PRESETS: PomodoroPreset[] = [
+  {
+    id: 'classic',
+    label: 'Classic',
+    focusMinutes: 25,
+    shortBreakMinutes: 5,
+    longBreakMinutes: 15,
+  },
+  {
+    id: 'deep',
+    label: 'Deep',
+    focusMinutes: 50,
+    shortBreakMinutes: 10,
+    longBreakMinutes: 20,
+  },
+  {
+    id: 'ultradian',
+    label: 'Ultradian',
+    focusMinutes: 90,
+    shortBreakMinutes: 20,
+    longBreakMinutes: 30,
+  },
+];
 
 export const DEFAULT_POMODORO_SETTINGS: PomodoroSettings = {
   focusMinutes: 25,
@@ -49,9 +74,9 @@ function readSettings(): PomodoroSettings {
     if (!raw) return DEFAULT_POMODORO_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<PomodoroSettings>;
     return {
-      focusMinutes: clamp(parsed.focusMinutes, 5, 90, 25),
-      shortBreakMinutes: clamp(parsed.shortBreakMinutes, 1, 30, 5),
-      longBreakMinutes: clamp(parsed.longBreakMinutes, 5, 45, 15),
+      focusMinutes: clamp(parsed.focusMinutes, 5, 120, 25),
+      shortBreakMinutes: clamp(parsed.shortBreakMinutes, 1, 45, 5),
+      longBreakMinutes: clamp(parsed.longBreakMinutes, 5, 60, 15),
       sessionsPerCycle: clamp(parsed.sessionsPerCycle, 2, 8, 4),
       autoStartBreaks: Boolean(parsed.autoStartBreaks),
       autoStartFocus: Boolean(parsed.autoStartFocus),
@@ -60,6 +85,30 @@ function readSettings(): PomodoroSettings {
     };
   } catch {
     return DEFAULT_POMODORO_SETTINGS;
+  }
+}
+
+function readCustomPresets(): PomodoroPreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Partial<PomodoroPreset> => Boolean(item && typeof item === 'object'))
+      .map((item, idx) => ({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id : `custom-${idx}`,
+        label:
+          typeof item.label === 'string' && item.label.trim()
+            ? item.label.trim().slice(0, 24)
+            : `${clamp(item.focusMinutes, 5, 120, 25)}/${clamp(item.shortBreakMinutes, 1, 45, 5)}`,
+        focusMinutes: clamp(item.focusMinutes, 5, 120, 25),
+        shortBreakMinutes: clamp(item.shortBreakMinutes, 1, 45, 5),
+        longBreakMinutes: clamp(item.longBreakMinutes, 5, 60, 15),
+        isCustom: true,
+      }));
+  } catch {
+    return [];
   }
 }
 
@@ -103,6 +152,7 @@ interface UsePomodoroOptions {
 
 export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
   const [settings, setSettings] = useState<PomodoroSettings>(() => readSettings());
+  const [customPresets, setCustomPresets] = useState<PomodoroPreset[]>(() => readCustomPresets());
   const [log, setLog] = useState<DailyLog>(() => readLog());
   const [phase, setPhase] = useState<PomodoroPhase>('focus');
   const [duration, setDuration] = useState<number>(() => readSettings().focusMinutes * 60);
@@ -131,7 +181,7 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
   volumeRef.current = volume;
   onNotifyRef.current = onNotify;
 
-  // Persist settings and log
+  // Persist settings, custom presets, and log
   useEffect(() => {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -139,6 +189,14 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
       // ignore quota
     }
   }, [settings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PRESETS_KEY, JSON.stringify(customPresets));
+    } catch {
+      // ignore quota
+    }
+  }, [customPresets]);
 
   useEffect(() => {
     try {
@@ -427,6 +485,63 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
     });
   }, []);
 
+  const applyPreset = useCallback(
+    (preset: Pick<PomodoroPreset, 'focusMinutes' | 'shortBreakMinutes' | 'longBreakMinutes'>) => {
+      const nextFocus = clamp(preset.focusMinutes, 5, 120, 25);
+      const nextShort = clamp(preset.shortBreakMinutes, 1, 45, 5);
+      const nextLong = clamp(preset.longBreakMinutes, 5, 60, 15);
+      const nextSettings: PomodoroSettings = {
+        ...settingsRef.current,
+        focusMinutes: nextFocus,
+        shortBreakMinutes: nextShort,
+        longBreakMinutes: nextLong,
+      };
+      settingsRef.current = nextSettings;
+      setSettings(nextSettings);
+      endTimeRef.current = null;
+      setRunning(false);
+      const dur = durationForPhase(phaseRef.current, nextSettings);
+      setDuration(dur);
+      setRemaining(dur);
+      setReminder(null);
+      playSound('click');
+      triggerHaptic('select');
+    },
+    []
+  );
+
+  const addCustomPreset = useCallback(
+    (input: {
+      label?: string;
+      focusMinutes: number;
+      shortBreakMinutes: number;
+      longBreakMinutes: number;
+    }) => {
+      const focusMinutes = clamp(input.focusMinutes, 5, 120, 25);
+      const shortBreakMinutes = clamp(input.shortBreakMinutes, 1, 45, 5);
+      const longBreakMinutes = clamp(input.longBreakMinutes, 5, 60, 15);
+      const rawLabel = input.label?.trim().slice(0, 24) ?? '';
+      const created: PomodoroPreset = {
+        id: `custom-${Date.now().toString(36)}`,
+        label: rawLabel || `${focusMinutes}/${shortBreakMinutes}`,
+        focusMinutes,
+        shortBreakMinutes,
+        longBreakMinutes,
+        isCustom: true,
+      };
+      setCustomPresets((prev) => [...prev, created]);
+      applyPreset(created);
+      return created;
+    },
+    [applyPreset]
+  );
+
+  const removeCustomPreset = useCallback((id: string) => {
+    setCustomPresets((prev) => prev.filter((p) => p.id !== id));
+    playSound('click');
+    triggerHaptic('tap');
+  }, []);
+
   const startTaskFocus = useCallback((taskId: string) => {
     setLinkedTaskId(taskId);
     if (!running && phaseRef.current !== 'focus') {
@@ -461,6 +576,7 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
 
   return {
     settings,
+    customPresets,
     phase,
     duration,
     remaining,
@@ -481,6 +597,9 @@ export function usePomodoro({ onNotify }: UsePomodoroOptions = {}) {
     selectAmbient,
     changeVolume,
     updateSettings,
+    applyPreset,
+    addCustomPreset,
+    removeCustomPreset,
     setLinkedTaskId,
     startTaskFocus,
     dismissReminder,

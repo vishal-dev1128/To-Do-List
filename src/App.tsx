@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -23,7 +23,6 @@ import {
   CalendarDays,
   CalendarRange,
   CheckCircle2,
-  Cloud,
   CloudOff,
   Columns3,
   Home,
@@ -31,46 +30,73 @@ import {
   LayoutGrid,
   List,
   Plus,
-  RefreshCw,
   Rows3,
   Search,
   Settings,
   SlidersHorizontal,
   Timer,
+  Trash2,
   Pause,
   Play,
   Undo2,
   X,
 } from 'lucide-react';
 import { useTaskStore } from './hooks/useTaskStore';
+import { useDailyPlan } from './hooks/useDailyPlan';
 import { useOnlineStatus } from './hooks/usePWA';
 import { useReminders } from './hooks/useReminders';
+import { useLuminousEngine } from './hooks/useSpecular';
 import { formatClock, PHASE_LABELS, usePomodoro } from './hooks/usePomodoro';
 import { LiquidBackdrop } from './components/LiquidBackdrop';
 import { Sidebar } from './components/Sidebar';
 import { HomeHero } from './components/HomeHero';
+import { TopThreePinboard } from './components/TopThreePinboard';
+import { ScopePillBar } from './components/ScopePillBar';
+import { LIQUID_PILL_SPRING, SlidingPillGroup } from './components/SlidingPillGroup';
 import { PomodoroView } from './components/PomodoroView';
 import { TaskRow } from './components/TaskRow';
 import { BoardView } from './components/BoardView';
 import { CalendarView } from './components/CalendarView';
 import { TaskInspector } from './components/TaskInspector';
 import { SyncModal } from './components/SyncModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsSubPage } from './components/SettingsModal';
 import { CommandBar } from './components/CommandBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SmartFilterModal } from './components/SmartFilterModal';
+import { DailyRitualModal } from './components/DailyRitualModal';
 import { PRIORITY_META, THEME_MAP } from './lib/themes';
 import { parseQuickTask, todayISO, tomorrowISO } from './lib/quickParse';
 import { loadSavedFilters, matchesSavedFilter, persistSavedFilters } from './lib/savedFilters';
+import { FLOW_ELASTIC_SPRING, FLOW_PAGE_TRANSITION } from './lib/motion';
 import { playSound } from './lib/audio';
 import { triggerHaptic } from './lib/haptics';
-import type { FilterScope, Priority, SavedFilter, SortMode, TaskStatus } from './types';
+import type {
+  CalendarSubMode,
+  FilterScope,
+  Priority,
+  SavedFilter,
+  SortMode,
+  TaskStatus,
+  ViewMode,
+} from './types';
+
+const VIEW_ORDER: Record<ViewMode, number> = {
+  list: 0,
+  board: 1,
+  calendar: 2,
+  focus: 3,
+};
+const VIEW_ORDER_LIST: ViewMode[] = ['list', 'board', 'calendar', 'focus'];
 
 export default function App() {
   const isOnline = useOnlineStatus();
   const store = useTaskStore(isOnline);
+  const dailyPlan = useDailyPlan();
+  useLuminousEngine(store.preferences.reducedMotion);
 
   const [scope, setScope] = useState<FilterScope>('all');
+  const [scopeDirection, setScopeDirection] = useState<1 | -1>(1);
+  const [pageDirection, setPageDirection] = useState<1 | -1>(1);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -80,19 +106,8 @@ export default function App() {
 
   const isFocusView = store.preferences.viewMode === 'focus';
 
-  const handleSelectScope = (nextScope: FilterScope) => {
-    setScope(nextScope);
-    if (store.preferences.viewMode === 'focus') {
-      store.updatePreferences({ viewMode: 'list' });
-    }
-  };
+  const coreScopeOrder: FilterScope[] = ['all', 'today', 'upcoming', 'urgent', 'completed'];
 
-  const handleOpenTaskFocus = (taskId: string) => {
-    pomodoro.startTaskFocus(taskId);
-    store.updatePreferences({ viewMode: 'focus' });
-    playSound('click');
-    triggerHaptic('select');
-  };
   const [priorityFilter, setPriorityFilter] = useState<Priority | 'all'>('all');
   const [quickDraft, setQuickDraft] = useState('');
   const [quickPriority, setQuickPriority] = useState<Priority>('medium');
@@ -101,20 +116,246 @@ export default function App() {
 
   const [showSync, setShowSync] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSubPage, setSettingsSubPage] = useState<SettingsSubPage>('root');
+  const [settingsSearchActive, setSettingsSearchActive] = useState(false);
   const [showCommand, setShowCommand] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showNewFilter, setShowNewFilter] = useState(false);
+  const [showDailyRitual, setShowDailyRitual] = useState(false);
+  const [ritualInitialStep, setRitualInitialStep] = useState<'priorities' | 'schedule'>('priorities');
+  const [calendarSubMode, setCalendarSubMode] = useState<CalendarSubMode>('month');
   const [showFiltersPopover, setShowFiltersPopover] = useState(false);
+  const [zenOpen, setZenOpen] = useState(false);
+  const [attachmentOverlayOpen, setAttachmentOverlayOpen] = useState(false);
   const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(() => loadSavedFilters());
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [dockScrubPct, setDockScrubPct] = useState<number | null>(null);
+  const [dockHoverMode, setDockHoverMode] = useState<ViewMode | null>(null);
 
   const quickInputRef = useRef<HTMLInputElement>(null);
   const filtersRef = useRef<HTMLDivElement>(null);
+  const attachmentCloseRef = useRef<(() => void) | null>(null);
+  const dockNavRef = useRef<HTMLElement>(null);
+  const dockScrubRef = useRef<{ active: boolean; startX: number; moved: boolean; hover: ViewMode | null }>({
+    active: false,
+    startX: 0,
+    moved: false,
+    hover: null,
+  });
+  const ignoreDockClickRef = useRef(false);
+
+  const handleAttachmentOverlayChange = useCallback((closeFn: (() => void) | null) => {
+    attachmentCloseRef.current = closeFn;
+    setAttachmentOverlayOpen(Boolean(closeFn));
+  }, []);
+
+  const navigateViewMode = useCallback(
+    (nextMode: ViewMode) => {
+      const prevOrder = VIEW_ORDER[store.preferences.viewMode];
+      const nextOrder = VIEW_ORDER[nextMode];
+      if (nextOrder !== prevOrder) {
+        setPageDirection(nextOrder > prevOrder ? 1 : -1);
+      }
+      setShowFiltersPopover(false);
+      if (nextMode !== 'focus') {
+        setZenOpen(false);
+      }
+      store.updatePreferences({ viewMode: nextMode });
+      if (typeof window !== 'undefined' && window.scrollY > 36) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [store]
+  );
+
+  const handleSelectScope = (nextScope: FilterScope) => {
+    const prevIdx = coreScopeOrder.indexOf(scope);
+    const nextIdx = coreScopeOrder.indexOf(nextScope);
+    if (prevIdx !== -1 && nextIdx !== -1 && prevIdx !== nextIdx) {
+      setScopeDirection(nextIdx > prevIdx ? 1 : -1);
+    } else if (nextScope !== scope) {
+      setScopeDirection(1);
+    }
+    setScope(nextScope);
+    if (store.preferences.viewMode === 'focus') {
+      navigateViewMode('list');
+    }
+  };
+
+  const handleOpenTaskFocus = (taskId: string) => {
+    pomodoro.startTaskFocus(taskId);
+    setSelectedTaskId(null);
+    navigateViewMode('focus');
+    playSound('click');
+    triggerHaptic('select');
+  };
+
+  const handleOpenRitual = useCallback((initialStep: 'priorities' | 'schedule' = 'priorities') => {
+    setRitualInitialStep(initialStep);
+    setShowDailyRitual(true);
+    playSound('click');
+    triggerHaptic('tap');
+  }, []);
+
+  const handleOpenTimeBlocks = useCallback(() => {
+    setCalendarSubMode('day');
+    navigateViewMode('calendar');
+    playSound('click');
+    triggerHaptic('select');
+  }, [navigateViewMode]);
+
+  const handleToggleTopThree = useCallback(
+    (taskId: string) => {
+      const res = dailyPlan.toggleTopThree(taskId, todayISO());
+      if (res.limitReached) {
+        store.showNotice('Top 3 is full — unpin one priority in Plan Day.');
+        playSound('click');
+        triggerHaptic('tap');
+        return;
+      }
+      playSound(res.pinned ? 'add' : 'click');
+      triggerHaptic('select');
+    },
+    [dailyPlan, store]
+  );
+
+  const handleCloseSettings = useCallback(() => {
+    setShowSettings(false);
+    setSettingsSubPage('root');
+    setSettingsSearchActive(false);
+  }, []);
+
+  // Multi-level Back Stack (mobile hardware Back, browser Back, & nested overlays)
+  const navDepth =
+    (store.preferences.viewMode !== 'list' ? 1 : 0) +
+    (selectedTaskId ? 1 : 0) +
+    (showFiltersPopover ? 1 : 0) +
+    (showSettings ? 1 : 0) +
+    (showSettings && settingsSearchActive ? 1 : 0) +
+    (showSettings && settingsSubPage !== 'root' ? 1 : 0) +
+    (showSync ? 1 : 0) +
+    (showShortcuts ? 1 : 0) +
+    (showCommand ? 1 : 0) +
+    (showNewFilter ? 1 : 0) +
+    (showDailyRitual ? 1 : 0) +
+    (zenOpen ? 1 : 0) +
+    (attachmentOverlayOpen ? 1 : 0);
+
+  const pushedDepthRef = useRef(0);
+  const ignorePopCountRef = useRef(0);
+  const handlingPopRef = useRef(false);
+
+  const handleStepBackRef = useRef<() => void>(() => {});
+  handleStepBackRef.current = () => {
+    if (attachmentOverlayOpen && attachmentCloseRef.current) {
+      attachmentCloseRef.current();
+      return;
+    }
+    if (zenOpen) {
+      setZenOpen(false);
+      return;
+    }
+    if (showDailyRitual) {
+      setShowDailyRitual(false);
+      return;
+    }
+    if (showNewFilter) {
+      setShowNewFilter(false);
+      return;
+    }
+    if (showCommand) {
+      setShowCommand(false);
+      return;
+    }
+    if (showShortcuts) {
+      setShowShortcuts(false);
+      return;
+    }
+    if (showSync) {
+      setShowSync(false);
+      return;
+    }
+    if (showSettings) {
+      if (settingsSearchActive) {
+        setSettingsSearchActive(false);
+        return;
+      }
+      if (settingsSubPage !== 'root') {
+        setSettingsSubPage('root');
+        return;
+      }
+      handleCloseSettings();
+      return;
+    }
+    if (showFiltersPopover) {
+      setShowFiltersPopover(false);
+      return;
+    }
+    if (selectedTaskId) {
+      setSelectedTaskId(null);
+      return;
+    }
+    if (store.preferences.viewMode !== 'list') {
+      navigateViewMode('list');
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (ignorePopCountRef.current > 0) {
+        ignorePopCountRef.current -= 1;
+        return;
+      }
+      if (pushedDepthRef.current > 0) {
+        pushedDepthRef.current -= 1;
+        handlingPopRef.current = true;
+        handleStepBackRef.current();
+        playSound('click');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (handlingPopRef.current) {
+      handlingPopRef.current = false;
+      return;
+    }
+    const prev = pushedDepthRef.current;
+    if (navDepth > prev) {
+      for (let i = prev + 1; i <= navDepth; i++) {
+        window.history.pushState({ aceDepth: i }, '');
+      }
+      pushedDepthRef.current = navDepth;
+    } else if (navDepth < prev) {
+      const delta = prev - navDepth;
+      const stateDepth =
+        typeof window.history.state?.aceDepth === 'number' ? window.history.state.aceDepth : 0;
+      if (stateDepth >= delta) {
+        ignorePopCountRef.current += 1;
+        window.history.go(-delta);
+      }
+      pushedDepthRef.current = navDepth;
+    }
+  }, [navDepth]);
 
   useEffect(() => {
     persistSavedFilters(savedFilters);
   }, [savedFilters]);
+
+  const prevResolvedThemeRef = useRef<string>(store.resolvedThemeId);
+  useEffect(() => {
+    if (prevResolvedThemeRef.current === store.resolvedThemeId) return;
+    prevResolvedThemeRef.current = store.resolvedThemeId;
+    const root = document.documentElement;
+    root.classList.add('theme-morphing');
+    const timer = window.setTimeout(() => {
+      root.classList.remove('theme-morphing');
+    }, 660);
+    return () => clearTimeout(timer);
+  }, [store.resolvedThemeId]);
 
   useEffect(() => {
     if (!showFiltersPopover) return;
@@ -190,15 +431,13 @@ export default function App() {
       : null;
 
     let list = store.tasks.filter((t) => {
-      if (scope === 'all' && t.status === 'done' && store.preferences.viewMode === 'list') {
-        // Show active tasks in All Tasks list view; completed stay in Completed view
-        // Keep Board and Calendar views showing all tasks including Done
-        return false;
+      if (store.preferences.viewMode === 'list') {
+        if (scope === 'all' && t.status === 'done') return false;
+        if (scope === 'today' && (t.status === 'done' || t.dueDate !== today)) return false;
+        if (scope === 'upcoming' && (t.status === 'done' || !t.dueDate || t.dueDate <= today)) return false;
+        if (scope === 'urgent' && (t.status === 'done' || t.priority !== 'urgent')) return false;
+        if (scope === 'completed' && t.status !== 'done') return false;
       }
-      if (scope === 'today' && (t.status === 'done' || t.dueDate !== today)) return false;
-      if (scope === 'upcoming' && (t.status === 'done' || !t.dueDate || t.dueDate <= today)) return false;
-      if (scope === 'urgent' && (t.status === 'done' || t.priority !== 'urgent')) return false;
-      if (scope === 'completed' && t.status !== 'done') return false;
       if (scope.startsWith('category:')) {
         const catId = scope.slice('category:'.length);
         if (t.categoryId !== catId) return false;
@@ -266,6 +505,16 @@ export default function App() {
     return 'All Tasks';
   }, [scope, categoryMap, savedFilters]);
 
+  // Ensure refresh starts reliably at page top and browser does not auto-scroll down
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      if ('scrollRestoration' in window.history) {
+        window.history.scrollRestoration = 'manual';
+      }
+      window.scrollTo(0, 0);
+    }
+  }, []);
+
   // Smoothly scroll keyboard-focused task row into view
   useEffect(() => {
     if (!focusedTaskId) return;
@@ -294,17 +543,25 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
-        if (showCommand) setShowCommand(false);
+        if (attachmentOverlayOpen && attachmentCloseRef.current) attachmentCloseRef.current();
+        else if (zenOpen) setZenOpen(false);
+        else if (showDailyRitual) setShowDailyRitual(false);
+        else if (showCommand) setShowCommand(false);
         else if (showShortcuts) setShowShortcuts(false);
         else if (showNewFilter) setShowNewFilter(false);
         else if (showSync) setShowSync(false);
-        else if (showSettings) setShowSettings(false);
+        else if (showSettings) {
+          if (settingsSearchActive) setSettingsSearchActive(false);
+          else if (settingsSubPage !== 'root') setSettingsSubPage('root');
+          else handleCloseSettings();
+        }
+        else if (showFiltersPopover) setShowFiltersPopover(false);
         else if (selectedTaskId) setSelectedTaskId(null);
         else if (focusedTaskId) setFocusedTaskId(null);
         return;
       }
 
-      if (isTyping || showCommand || showSync || showSettings || showShortcuts || showNewFilter) {
+      if (isTyping || showCommand || showSync || showSettings || showShortcuts || showNewFilter || showDailyRitual) {
         return;
       }
 
@@ -324,22 +581,22 @@ export default function App() {
       }
 
       if (e.key === '1') {
-        store.updatePreferences({ viewMode: 'list' });
+        navigateViewMode('list');
         playSound('click');
         return;
       }
       if (e.key === '2') {
-        store.updatePreferences({ viewMode: 'board' });
+        navigateViewMode('board');
         playSound('click');
         return;
       }
       if (e.key === '3') {
-        store.updatePreferences({ viewMode: 'calendar' });
+        navigateViewMode('calendar');
         playSound('click');
         return;
       }
       if (e.key === '4') {
-        store.updatePreferences({ viewMode: 'focus' });
+        navigateViewMode('focus');
         playSound('click');
         return;
       }
@@ -392,14 +649,22 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    attachmentOverlayOpen,
+    zenOpen,
+    showDailyRitual,
     showCommand,
     showShortcuts,
     showNewFilter,
     showSync,
     showSettings,
+    settingsSearchActive,
+    settingsSubPage,
+    handleCloseSettings,
+    showFiltersPopover,
     selectedTaskId,
     focusedTaskId,
     filteredTasks,
+    navigateViewMode,
     store,
   ]);
 
@@ -507,18 +772,18 @@ export default function App() {
     { id: 'completed', label: 'Done' },
   ];
 
-  const isDarkMode = (THEME_MAP[store.preferences.themeId]?.mode ?? 'dark') === 'dark';
+  const isDarkMode = (THEME_MAP[store.resolvedThemeId]?.mode ?? 'dark') === 'dark';
 
   return (
     <MotionConfig reducedMotion={store.preferences.reducedMotion ? 'always' : 'user'}>
-      <div className="min-h-screen flex flex-col relative">
-        <LiquidBackdrop />
+      <div className="min-h-[100dvh] flex flex-col relative">
+        <LiquidBackdrop isDarkMode={isDarkMode} />
 
         {/* Minimal Architectural Top Bar */}
         <header
-          className="sticky top-0 z-30 h-[56px] px-4 sm:px-6 flex items-center justify-between gap-4 border-b"
+          className="sticky top-0 z-30 min-h-[56px] pt-[env(safe-area-inset-top)] px-3.5 sm:px-6 flex items-center justify-between gap-3 sm:gap-4 border-b overflow-x-clip"
           style={{
-            backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 76%, transparent)',
+            backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 82%, transparent)',
             backdropFilter: 'blur(26px) saturate(145%)',
             WebkitBackdropFilter: 'blur(26px) saturate(145%)',
             borderColor: 'var(--border-glass)',
@@ -529,10 +794,10 @@ export default function App() {
             type="button"
             onClick={() => {
               setScope('all');
-              store.updatePreferences({ viewMode: 'list' });
+              navigateViewMode('list');
               playSound('click');
             }}
-            className="text-[17px] font-display font-extrabold tracking-[0.18em] whitespace-nowrap shrink-0 hover:opacity-80 transition-opacity"
+            className="text-[17px] h-[56px] flex items-center font-display font-extrabold tracking-[0.18em] whitespace-nowrap shrink-0 hover:opacity-80 transition-opacity"
             style={{ color: 'var(--text-primary)' }}
           >
             ACE
@@ -545,10 +810,8 @@ export default function App() {
               setShowCommand(true);
               playSound('click');
             }}
-            className="hidden md:flex items-center justify-between gap-6 w-full max-w-[340px] h-9 px-3.5 rounded-full border text-xs transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
+            className="hidden md:flex items-center justify-between gap-6 w-full max-w-[340px] h-9 px-3.5 rounded-full glass-btn text-xs"
             style={{
-              backgroundColor: 'var(--bg-glass)',
-              borderColor: 'var(--border-glass)',
               color: 'var(--text-muted)',
             }}
           >
@@ -564,25 +827,8 @@ export default function App() {
             </kbd>
           </button>
 
-          {/* Right: Actions (theme switching lives inside Settings) */}
+          {/* Right: Actions (Sync & Theme live inside Settings) */}
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setShowSync(true);
-                playSound('click');
-                triggerHaptic('tap');
-              }}
-              aria-label="Open Cloud Sync"
-              className="hidden sm:inline-flex lg:hidden items-center justify-center w-9 h-9 rounded-full border transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-              style={{
-                backgroundColor: 'var(--bg-glass)',
-                borderColor: 'var(--border-glass)',
-                color: store.sync.status === 'synced' ? '#10b981' : 'var(--text-secondary)',
-              }}
-            >
-              <Cloud className="w-4 h-4" />
-            </button>
             <button
               type="button"
               onClick={() => {
@@ -591,12 +837,8 @@ export default function App() {
                 triggerHaptic('tap');
               }}
               aria-label="Open Settings"
-              className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full border transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-95"
-              style={{
-                backgroundColor: 'var(--bg-glass)',
-                borderColor: 'var(--border-glass)',
-                color: 'var(--text-primary)',
-              }}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-full glass-btn"
+              style={{ color: 'var(--text-primary)' }}
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -607,11 +849,7 @@ export default function App() {
                 playSound('click');
                 triggerHaptic('tap');
               }}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 sm:px-4 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-transform active:scale-95"
-              style={{
-                backgroundColor: 'var(--accent)',
-                color: 'var(--accent-contrast)',
-              }}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 sm:px-4 rounded-full glass-btn-accent text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" strokeWidth={2.5} />
               New Task
@@ -620,7 +858,7 @@ export default function App() {
         </header>
 
         {/* Main Workspace Container */}
-        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 pt-4 pb-24 lg:pb-8 flex gap-5 items-start">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-3.5 sm:px-6 pt-3.5 sm:pt-4 pb-[calc(6.75rem+env(safe-area-inset-bottom))] lg:pb-8 flex gap-5 items-start">
           {/* Desktop Sidebar */}
           <Sidebar
             scope={scope}
@@ -642,6 +880,7 @@ export default function App() {
               playSound('click');
             }}
             onOpenThemes={() => {
+              setSettingsSubPage('root');
               setShowSettings(true);
               playSound('click');
             }}
@@ -650,7 +889,7 @@ export default function App() {
               playSound('click');
             }}
             onOpenFocus={() => {
-              store.updatePreferences({ viewMode: 'focus' });
+              navigateViewMode('focus');
             }}
             isFocusView={isFocusView}
             focusLabel={pomodoro.isDirty ? formatClock(pomodoro.remaining) : null}
@@ -658,777 +897,1083 @@ export default function App() {
             syncStatus={store.sync.status}
           />
 
-          {/* Center Canvas */}
-          <section className="flex-1 min-w-0 space-y-5">
-            {/* Editorial Home Hero / Compact Scope Header */}
-            {isFocusView ? (
-              <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
-                <div className="min-w-0">
-                  <p
-                    className="text-[11px] font-medium uppercase tracking-[0.12em] mb-1"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    Pomodoro Studio
-                  </p>
-                  <h1
-                    className="text-[28px] sm:text-[34px] leading-tight font-display font-bold tracking-tight"
-                    style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
-                  >
-                    Focus Timer
-                  </h1>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    store.updatePreferences({ viewMode: 'list' });
-                    playSound('click');
-                  }}
-                  className="h-9 px-3.5 rounded-full text-xs font-medium border hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
-                  style={{ borderColor: 'var(--border-glass)', color: 'var(--text-secondary)' }}
-                >
-                  Back to Tasks
-                </button>
-              </div>
-            ) : (
-              <HomeHero
-                scope={scope}
-                scopeTitle={scopeTitle}
-                filteredCount={filteredTasks.length}
-                tasks={store.tasks}
-                completionLog={store.completionLog}
-                completedInScope={completedInScope}
-                onSelectScope={handleSelectScope}
-                onSelectTask={setSelectedTaskId}
-                onFocusTask={handleOpenTaskFocus}
-                onClearCompleted={store.clearCompleted}
-              />
-            )}
-
-            {/* Mobile / Tablet Minimal Underline Scope Tabs + Unboxed Secondary Links */}
-            {!isFocusView && (
-            <div className="lg:hidden space-y-2.5">
-              <div
-                className="flex items-center gap-5 overflow-x-auto border-b -mx-4 px-4"
-                style={{ borderColor: 'var(--border-glass)' }}
-              >
-                {topNavItems.map((item) => {
-                  const active = scope === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setScope(item.id);
-                        playSound('click');
-                        triggerHaptic('select');
-                      }}
-                      className="relative pb-2.5 text-[13px] whitespace-nowrap shrink-0 transition-colors"
-                      style={{
-                        color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                        fontWeight: active ? 600 : 500,
-                      }}
-                    >
-                      {item.label}
-                      {active && (
-                        <motion.span
-                          layoutId="mobile-scope-underline"
-                          transition={{ type: 'spring', stiffness: 520, damping: 36 }}
-                          className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {(store.categories.length > 0 || savedFilters.length > 0 || allTags.length > 0) && (
-                <div className="flex items-center gap-4 overflow-x-auto -mx-4 px-4 text-xs">
-                  {store.categories.map((cat) => {
-                    const s: FilterScope = `category:${cat.id}`;
-                    const active = scope === s;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => {
-                          setScope(active ? 'all' : s);
-                          playSound('click');
-                          triggerHaptic('select');
-                        }}
-                        className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-0.5 transition-colors"
-                        style={{
-                          color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                          fontWeight: active ? 600 : 400,
-                        }}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: cat.color }} />
-                        {cat.name}
-                      </button>
-                    );
-                  })}
-                  {savedFilters.map((filter) => {
-                    const s: FilterScope = `filter:${filter.id}`;
-                    const active = scope === s;
-                    return (
-                      <button
-                        key={filter.id}
-                        type="button"
-                        onClick={() => {
-                          setScope(active ? 'all' : s);
-                          playSound('click');
-                          triggerHaptic('select');
-                        }}
-                        className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 py-0.5 transition-colors"
-                        style={{
-                          color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                          fontWeight: active ? 600 : 400,
-                        }}
-                      >
-                        <SlidersHorizontal className="w-3 h-3 opacity-70" />
-                        {filter.name}
-                      </button>
-                    );
-                  })}
-                  {allTags.slice(0, 8).map(({ tag }) => {
-                    const s: FilterScope = `tag:${tag}`;
-                    const active = scope === s;
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => {
-                          setScope(active ? 'all' : s);
-                          playSound('click');
-                          triggerHaptic('select');
-                        }}
-                        className="whitespace-nowrap shrink-0 py-0.5 transition-colors"
-                        style={{
-                          color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                          fontWeight: active ? 600 : 400,
-                        }}
-                      >
-                        #{tag}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            )}
-
-            {/* Elevated Smart Quick-Add Composer (hidden in dedicated Focus view) */}
-            {!isFocusView && (
-            <form
-              onSubmit={handleQuickSubmit}
-              className="liquid-glass rounded-[22px] px-3.5 py-2.5 sm:px-4 sm:py-3 transition-shadow focus-within:ring-1"
-              style={{ '--tw-ring-color': 'var(--accent-ring)' } as React.CSSProperties}
-            >
-              <div className="flex items-center gap-3">
-                <span
-                  className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"
+          {/* Center Canvas — 4 Distinct Pages with Smooth Page Transitions */}
+          <section className="flex-1 min-w-0">
+            {(() => {
+              const desktopViewSwitcher = (
+                <SlidingPillGroup
+                  activeId={store.preferences.viewMode}
+                  role="tablist"
+                  aria-label="Workspace views"
+                  className="hidden lg:inline-flex items-center p-1 rounded-full border"
                   style={{
-                    backgroundColor: 'var(--accent-soft)',
-                    color: 'var(--text-primary)',
+                    backgroundColor: 'var(--bg-glass)',
+                    borderColor: 'var(--border-glass)',
+                  }}
+                  pillClassName="rounded-full"
+                  pillStyle={{
+                    backgroundColor: 'var(--accent)',
+                    boxShadow: isDarkMode
+                      ? '0 4px 14px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.65)'
+                      : '0 4px 12px rgba(17, 17, 19, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.25)',
                   }}
                 >
-                  <Plus className="w-4 h-4" strokeWidth={2.2} />
-                </span>
-                <input
-                  ref={quickInputRef}
-                  value={quickDraft}
-                  onFocus={() => setQuickOpen(true)}
-                  onChange={(e) => setQuickDraft(e.target.value)}
-                  placeholder="Capture a task… !urgent #work +tag @today ~daily"
-                  maxLength={200}
-                  className="flex-1 bg-transparent text-sm sm:text-[15px] focus:outline-none min-w-0 placeholder:opacity-70"
-                  style={{ color: 'var(--text-primary)' }}
-                />
-                {quickDraft.trim() ? (
-                  <button
-                    type="submit"
-                    className="px-3.5 h-8 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-transform active:scale-95"
-                    style={{
-                      backgroundColor: 'var(--accent)',
-                      color: 'var(--accent-contrast)',
-                    }}
-                  >
-                    Add
-                  </button>
-                ) : (
-                  <kbd
-                    className="hidden sm:inline-flex items-center justify-center px-2 h-6 rounded-md text-[10px] font-mono-num border shrink-0"
-                    style={{ borderColor: 'var(--border-glass)', color: 'var(--text-muted)' }}
-                  >
-                    /
-                  </kbd>
-                )}
-              </div>
-
-              <AnimatePresence initial={false}>
-                {quickOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.14 }}
-                    className="flex flex-wrap items-center justify-between gap-2 pt-2.5 mt-2.5 border-t"
-                    style={{ borderColor: 'var(--border-glass)' }}
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(['urgent', 'high', 'medium', 'low'] as Priority[]).map((p) => {
-                        const active = quickPriority === p;
-                        const meta = PRIORITY_META[p];
-                        return (
-                          <button
-                            key={p}
-                            type="button"
-                            onClick={() => setQuickPriority(p)}
-                            className="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors"
-                            style={{
-                              backgroundColor: active ? meta.bg : 'transparent',
-                              borderColor: active ? meta.color : 'var(--border-glass)',
-                              color: active ? meta.color : 'var(--text-muted)',
-                            }}
-                          >
-                            {meta.label}
-                          </button>
-                        );
-                      })}
+                  {(
+                    [
+                      { id: 'list', label: 'List', icon: List },
+                      { id: 'board', label: 'Board', icon: Columns3 },
+                      { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+                      { id: 'focus', label: 'Focus', icon: Timer },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = store.preferences.viewMode === item.id;
+                    return (
                       <button
+                        key={item.id}
                         type="button"
-                        onClick={() => setQuickDue(quickDue === today ? '' : today)}
-                        className="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors"
+                        role="tab"
+                        aria-selected={active}
+                        data-pill-id={item.id}
+                        onClick={() => {
+                          navigateViewMode(item.id);
+                          playSound('click');
+                          triggerHaptic('select');
+                        }}
+                        className="relative z-10 inline-flex items-center gap-1.5 h-7 px-3 rounded-full text-xs font-semibold whitespace-nowrap transition-colors duration-200 active:scale-95"
                         style={{
-                          backgroundColor: quickDue === today ? 'var(--accent-soft)' : 'transparent',
-                          borderColor: quickDue === today ? 'var(--accent-ring)' : 'var(--border-glass)',
-                          color: quickDue === today ? 'var(--text-primary)' : 'var(--text-muted)',
+                          color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
                         }}
                       >
-                        Today
+                        <motion.span
+                          animate={active ? { y: -0.5, scale: 1.08 } : { y: 0, scale: 1 }}
+                          transition={{ type: 'spring', stiffness: 420, damping: 24 }}
+                          className="flex items-center justify-center"
+                        >
+                          <Icon className="w-3.5 h-3.5" strokeWidth={active ? 2.2 : 1.9} />
+                        </motion.span>
+                        <span>{item.label}</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setQuickDue(quickDue === tomorrowISO() ? '' : tomorrowISO())}
-                        className="px-2.5 py-1 rounded-full text-xs font-medium border transition-colors"
-                        style={{
-                          backgroundColor: quickDue === tomorrowISO() ? 'var(--accent-soft)' : 'transparent',
-                          borderColor: quickDue === tomorrowISO() ? 'var(--accent-ring)' : 'var(--border-glass)',
-                          color: quickDue === tomorrowISO() ? 'var(--text-primary)' : 'var(--text-muted)',
-                        }}
-                      >
-                        Tomorrow
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      <span className="hidden sm:inline">Enter to add · Esc to close</span>
-                      <button
-                        type="button"
-                        onClick={() => setQuickOpen(false)}
-                        className="p-1 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/10"
-                        aria-label="Hide options"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </form>
-            )}
+                    );
+                  })}
+                </SlidingPillGroup>
+              );
 
-            {/* Streamlined Workspace Toolbar */}
-            <div className="flex items-center justify-between gap-2.5 pt-0.5">
-              {/* Sliding View Switch */}
-              <div
-                className="relative inline-flex items-center p-1 rounded-full border"
-                style={{
-                  backgroundColor: 'var(--bg-glass)',
-                  borderColor: 'var(--border-glass)',
-                }}
-              >
-                {(
-                  [
-                    { id: 'list', label: 'List', shortLabel: 'List', icon: List },
-                    { id: 'board', label: 'Board', shortLabel: 'Board', icon: Columns3 },
-                    { id: 'calendar', label: 'Calendar', shortLabel: 'Plan', icon: CalendarDays },
-                    { id: 'focus', label: 'Focus', shortLabel: 'Focus', icon: Timer },
-                  ] as const
-                ).map((item) => {
-                  const Icon = item.icon;
-                  const active = store.preferences.viewMode === item.id;
-                  return (
+              const filterToolbar = (
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="relative hidden sm:block">
+                    <Search
+                      className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      style={{ color: 'var(--text-muted)' }}
+                    />
+                    <input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter…"
+                      className="w-36 lg:w-44 h-9 pl-8 pr-7 rounded-full text-xs border focus-visible:outline-1 transition-colors"
+                      style={{
+                        backgroundColor: 'var(--bg-glass)',
+                        borderColor: 'var(--border-glass)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Clear filter"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/10"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div ref={filtersRef} className="relative">
                     <button
-                      key={item.id}
                       type="button"
                       onClick={() => {
-                        store.updatePreferences({ viewMode: item.id });
+                        setShowFiltersPopover((v) => !v);
                         playSound('click');
-                        triggerHaptic('select');
+                        triggerHaptic('tap');
                       }}
-                      className="relative inline-flex items-center gap-1.5 h-7 px-2.5 sm:px-3 rounded-full text-xs font-medium whitespace-nowrap transition-colors"
+                      aria-expanded={showFiltersPopover}
+                      aria-label="Filter and view options"
+                      className="inline-flex items-center gap-1.5 h-9 px-3 sm:px-3.5 rounded-full glass-btn text-xs font-medium"
                       style={{
-                        color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                        color: showFiltersPopover || activeFilterCount > 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        borderColor: showFiltersPopover || activeFilterCount > 0 ? 'var(--accent-ring)' : undefined,
                       }}
                     >
-                      {active && (
-                        <motion.span
-                          layoutId="workspace-view-pill"
-                          transition={{ type: 'spring', stiffness: 480, damping: 34 }}
-                          className="absolute inset-0 rounded-full"
-                          style={{ backgroundColor: 'var(--accent)' }}
-                        />
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">View</span>
+                      {activeFilterCount > 0 && (
+                        <span
+                          className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono-num font-semibold"
+                          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                        >
+                          {activeFilterCount}
+                        </span>
                       )}
-                      <Icon className="relative z-10 w-3.5 h-3.5" />
-                      <span className="relative z-10 sm:hidden">{item.shortLabel}</span>
-                      <span className="relative z-10 hidden sm:inline">{item.label}</span>
                     </button>
-                  );
-                })}
-              </div>
 
-              {/* Right: Compact Search + Collapsible Filters Popover (hidden in Focus view) */}
-              {!isFocusView && (
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="relative hidden sm:block">
-                  <Search
-                    className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    style={{ color: 'var(--text-muted)' }}
-                  />
-                  <input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Filter…"
-                    className="w-36 lg:w-44 h-9 pl-8 pr-7 rounded-full text-xs border focus-visible:outline-1 transition-colors"
-                    style={{
-                      backgroundColor: 'var(--bg-glass)',
-                      borderColor: 'var(--border-glass)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
+                    <AnimatePresence>
+                      {showFiltersPopover && (
+                        <motion.div
+                          initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                          className="absolute right-0 top-[calc(100%+8px)] z-30 w-[264px] max-w-[calc(100vw-1.75rem)] liquid-glass-strong rounded-2xl p-3.5 space-y-3.5 shadow-2xl"
+                        >
+                          {/* Mobile search */}
+                          <div className="relative sm:hidden">
+                            <Search
+                              className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                              style={{ color: 'var(--text-muted)' }}
+                            />
+                            <input
+                              value={searchQuery}
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              placeholder="Filter tasks…"
+                              className="w-full h-9 pl-8 pr-7 rounded-xl text-xs border focus-visible:outline-1"
+                              style={{
+                                backgroundColor: 'var(--bg-input)',
+                                borderColor: 'var(--border-glass)',
+                                color: 'var(--text-primary)',
+                              }}
+                            />
+                            {searchQuery && (
+                              <button
+                                type="button"
+                                onClick={() => setSearchQuery('')}
+                                aria-label="Clear filter"
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                          {/* Priority */}
+                          <div className="space-y-1.5">
+                            <span className="block text-[11px] font-medium px-1" style={{ color: 'var(--text-muted)' }}>
+                              Priority
+                            </span>
+                            <SlidingPillGroup
+                              activeId={priorityFilter}
+                              className="flex flex-wrap gap-1 p-1 rounded-2xl border"
+                              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-glass)' }}
+                              pillClassName="rounded-xl"
+                              pillStyle={{
+                                backgroundColor: 'var(--accent)',
+                                boxShadow: '0 3px 10px rgba(0,0,0,0.2)',
+                              }}
+                            >
+                              {(['all', 'urgent', 'high', 'medium', 'low'] as const).map((p) => {
+                                const active = priorityFilter === p;
+                                return (
+                                  <button
+                                    key={p}
+                                    type="button"
+                                    data-pill-id={p}
+                                    onClick={() => {
+                                      setPriorityFilter(p);
+                                      playSound('click');
+                                      triggerHaptic('select');
+                                    }}
+                                    className="relative z-10 px-2.5 py-1 rounded-xl text-xs font-semibold capitalize transition-colors duration-200 active:scale-95"
+                                    style={{
+                                      color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {p}
+                                  </button>
+                                );
+                              })}
+                            </SlidingPillGroup>
+                          </div>
+
+                          {/* Sort */}
+                          <div className="space-y-1.5 pt-2.5 border-t" style={{ borderColor: 'var(--border-glass)' }}>
+                            <span className="block text-[11px] font-medium px-1" style={{ color: 'var(--text-muted)' }}>
+                              Sort by
+                            </span>
+                            <SlidingPillGroup
+                              activeId={store.preferences.sortMode}
+                              className="grid grid-cols-2 gap-1 p-1 rounded-2xl border"
+                              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-glass)' }}
+                              pillClassName="rounded-xl"
+                              pillStyle={{
+                                backgroundColor: 'var(--accent-soft)',
+                                boxShadow: 'inset 0 0 0 1px var(--accent-ring)',
+                              }}
+                            >
+                              {(
+                                [
+                                  { id: 'manual', label: 'Manual' },
+                                  { id: 'priority', label: 'Priority' },
+                                  { id: 'due', label: 'Due date' },
+                                  { id: 'created', label: 'Newest' },
+                                ] as Array<{ id: SortMode; label: string }>
+                              ).map((opt) => {
+                                const active = store.preferences.sortMode === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    data-pill-id={opt.id}
+                                    onClick={() => {
+                                      store.updatePreferences({ sortMode: opt.id });
+                                      playSound('click');
+                                      triggerHaptic('select');
+                                    }}
+                                    className="relative z-10 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-left transition-colors duration-200 active:scale-95"
+                                    style={{
+                                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </SlidingPillGroup>
+                          </div>
+
+                          {/* Density */}
+                          <div className="flex items-center justify-between pt-2.5 border-t px-1" style={{ borderColor: 'var(--border-glass)' }}>
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                              <Rows3 className="w-3.5 h-3.5" />
+                              Compact rows
+                            </span>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={store.preferences.density === 'compact'}
+                              onClick={() => {
+                                store.updatePreferences({
+                                  density: store.preferences.density === 'compact' ? 'comfortable' : 'compact',
+                                });
+                                playSound('click');
+                                triggerHaptic('select');
+                              }}
+                              className="relative w-10 h-6 rounded-full transition-colors border"
+                              style={{
+                                backgroundColor: store.preferences.density === 'compact' ? 'var(--accent)' : 'var(--bg-glass)',
+                                borderColor: 'var(--border-glass-strong)',
+                              }}
+                            >
+                              <motion.span
+                                initial={false}
+                                animate={{ x: store.preferences.density === 'compact' ? 18 : 3 }}
+                                transition={LIQUID_PILL_SPRING}
+                                className="block w-4 h-4 rounded-full will-change-transform"
+                                style={{
+                                  backgroundColor: store.preferences.density === 'compact' ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                                }}
+                              />
+                            </button>
+                          </div>
+
+                          {activeFilterCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPriorityFilter('all');
+                                store.updatePreferences({ sortMode: 'manual' });
+                                playSound('click');
+                              }}
+                              className="w-full py-2 rounded-full glass-btn text-xs font-medium text-center"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              Reset view filters
+                            </button>
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </div>
+              );
+
+              const activeFilterSummary = (searchQuery || priorityFilter !== 'all') && (
+                <div className="flex flex-wrap items-center gap-2 text-xs px-1" style={{ color: 'var(--text-muted)' }}>
+                  <span className="font-mono-num">
+                    {filteredTasks.length} {filteredTasks.length === 1 ? 'result' : 'results'}
+                  </span>
+                  {priorityFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setPriorityFilter('all')}
+                      className="inline-flex items-center gap-1 hover:underline underline-offset-4"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      · {priorityFilter} <X className="w-3 h-3" />
+                    </button>
+                  )}
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
-                      aria-label="Clear filter"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/10"
-                      style={{ color: 'var(--text-muted)' }}
+                      className="inline-flex items-center gap-1 hover:underline underline-offset-4"
+                      style={{ color: 'var(--text-primary)' }}
                     >
-                      <X className="w-3 h-3" />
+                      · “{searchQuery}” <X className="w-3 h-3" />
                     </button>
                   )}
                 </div>
+              );
 
-                <div ref={filtersRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowFiltersPopover((v) => !v);
-                      playSound('click');
-                      triggerHaptic('tap');
-                    }}
-                    aria-expanded={showFiltersPopover}
-                    aria-label="Filter and view options"
-                    className="inline-flex items-center gap-1.5 h-9 px-3 sm:px-3.5 rounded-full text-xs font-medium border transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                    style={{
-                      backgroundColor: showFiltersPopover || activeFilterCount > 0 ? 'var(--accent-soft)' : 'var(--bg-glass)',
-                      borderColor: showFiltersPopover || activeFilterCount > 0 ? 'var(--accent-ring)' : 'var(--border-glass)',
-                      color: showFiltersPopover || activeFilterCount > 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    }}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">View</span>
-                    {activeFilterCount > 0 && (
-                      <span
-                        className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[10px] font-mono-num font-semibold"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-                      >
-                        {activeFilterCount}
-                      </span>
-                    )}
-                  </button>
+              const hasCustomScopeFilter =
+                scope.startsWith('category:') || scope.startsWith('filter:') || scope.startsWith('tag:');
 
-                  <AnimatePresence>
-                    {showFiltersPopover && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 6, scale: 0.97 }}
-                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                        className="absolute right-0 top-[calc(100%+8px)] z-30 w-[264px] liquid-glass-strong rounded-2xl p-3.5 space-y-3.5 shadow-2xl"
-                      >
-                        {/* Mobile search */}
-                        <div className="relative sm:hidden">
-                          <Search
-                            className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                            style={{ color: 'var(--text-muted)' }}
-                          />
-                          <input
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Filter tasks…"
-                            className="w-full h-9 pl-8 pr-7 rounded-xl text-xs border focus-visible:outline-1"
-                            style={{
-                              backgroundColor: 'var(--bg-input)',
-                              borderColor: 'var(--border-glass)',
-                              color: 'var(--text-primary)',
-                            }}
-                          />
-                          {searchQuery && (
-                            <button
-                              type="button"
-                              onClick={() => setSearchQuery('')}
-                              aria-label="Clear filter"
-                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                        {/* Priority */}
-                        <div className="space-y-1.5">
-                          <span className="block text-[11px] font-medium px-1" style={{ color: 'var(--text-muted)' }}>
-                            Priority
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {(['all', 'urgent', 'high', 'medium', 'low'] as const).map((p) => {
-                              const active = priorityFilter === p;
-                              return (
-                                <button
-                                  key={p}
-                                  type="button"
-                                  onClick={() => {
-                                    setPriorityFilter(p);
-                                    playSound('click');
-                                  }}
-                                  className="px-2.5 py-1 rounded-full text-xs font-medium border capitalize transition-colors"
-                                  style={{
-                                    backgroundColor: active ? 'var(--accent)' : 'transparent',
-                                    borderColor: active ? 'var(--accent)' : 'var(--border-glass)',
-                                    color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                                  }}
-                                >
-                                  {p}
-                                </button>
-                              );
-                            })}
+              return (
+                <div className="relative overflow-x-clip">
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div
+                      key={store.preferences.viewMode}
+                      initial={{ opacity: 0, x: pageDirection * 24, scale: 0.992 }}
+                      animate={{ opacity: 1, x: 0, scale: 1 }}
+                      exit={{ opacity: 0, x: pageDirection * -18, scale: 0.992 }}
+                      transition={FLOW_PAGE_TRANSITION}
+                      className="space-y-4 sm:space-y-5"
+                    >
+                      {store.preferences.viewMode === 'focus' && (
+                        <>
+                          <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                            <div className="min-w-0">
+                              <p
+                                className="text-[11px] font-medium uppercase tracking-[0.12em] mb-1"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                Pomodoro Studio
+                              </p>
+                              <h1
+                                className="text-[28px] sm:text-[34px] leading-tight font-display font-bold tracking-tight"
+                                style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
+                              >
+                                Focus Timer
+                              </h1>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {desktopViewSwitcher}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigateViewMode('list');
+                                  playSound('click');
+                                }}
+                                className="lg:hidden h-9 px-3.5 rounded-full glass-btn text-xs font-medium"
+                                style={{ color: 'var(--text-primary)' }}
+                              >
+                                Back to Home
+                              </button>
+                            </div>
                           </div>
-                        </div>
 
-                        {/* Sort */}
-                        <div className="space-y-1.5 pt-2.5 border-t" style={{ borderColor: 'var(--border-glass)' }}>
-                          <span className="block text-[11px] font-medium px-1" style={{ color: 'var(--text-muted)' }}>
-                            Sort by
-                          </span>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            {(
-                              [
-                                { id: 'manual', label: 'Manual' },
-                                { id: 'priority', label: 'Priority' },
-                                { id: 'due', label: 'Due date' },
-                                { id: 'created', label: 'Newest' },
-                              ] as Array<{ id: SortMode; label: string }>
-                            ).map((opt) => {
-                              const active = store.preferences.sortMode === opt.id;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  onClick={() => {
-                                    store.updatePreferences({ sortMode: opt.id });
-                                    playSound('click');
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-xl text-xs font-medium border text-left transition-colors"
-                                  style={{
-                                    backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
-                                    borderColor: active ? 'var(--accent-ring)' : 'var(--border-glass)',
-                                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                                  }}
+                          <PomodoroView
+                            pomodoro={pomodoro}
+                            tasks={store.tasks}
+                            zenOpen={zenOpen}
+                            onZenOpenChange={setZenOpen}
+                            onToggleComplete={store.toggleTaskComplete}
+                            onToggleSubtask={handleToggleSubtask}
+                            onSelectTask={setSelectedTaskId}
+                          />
+                        </>
+                      )}
+
+                      {store.preferences.viewMode === 'board' && (
+                        <>
+                          <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                            <div className="min-w-0">
+                              <p
+                                className="text-[11px] font-medium uppercase tracking-[0.12em] mb-1"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                Kanban Workspace
+                              </p>
+                              <div className="flex items-center gap-2.5 flex-wrap">
+                                <h1
+                                  className="text-[28px] sm:text-[34px] leading-tight font-display font-bold tracking-tight"
+                                  style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
                                 >
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
+                                  Board
+                                </h1>
+                                {hasCustomScopeFilter && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setScope('all')}
+                                    className="inline-flex items-center gap-1 h-7 px-3 rounded-full glass-btn text-xs font-medium"
+                                    style={{ color: 'var(--text-primary)' }}
+                                  >
+                                    {scopeTitle}
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              {desktopViewSwitcher}
+                              {filterToolbar}
+                            </div>
                           </div>
-                        </div>
 
-                        {/* Density */}
-                        <div className="flex items-center justify-between pt-2.5 border-t px-1" style={{ borderColor: 'var(--border-glass)' }}>
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                            <Rows3 className="w-3.5 h-3.5" />
-                            Compact rows
-                          </span>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={store.preferences.density === 'compact'}
-                            onClick={() => {
-                              store.updatePreferences({
-                                density: store.preferences.density === 'compact' ? 'comfortable' : 'compact',
+                          {activeFilterSummary}
+
+                          <BoardView
+                            tasks={filteredTasks}
+                            categories={store.categories}
+                            selectedId={selectedTaskId}
+                            density={store.preferences.density}
+                            onSelect={setSelectedTaskId}
+                            onToggleComplete={store.toggleTaskComplete}
+                            onQuickAdd={handleBoardQuickAdd}
+                            onCommitOrders={store.commitTaskOrders}
+                          />
+                        </>
+                      )}
+
+                      {store.preferences.viewMode === 'calendar' && (
+                        <>
+                          <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
+                            <div className="min-w-0">
+                              <p
+                                className="text-[11px] font-medium uppercase tracking-[0.12em] mb-1"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                Schedule & Timeline
+                              </p>
+                              <div className="flex items-center gap-2.5 flex-wrap">
+                                <h1
+                                  className="text-[28px] sm:text-[34px] leading-tight font-display font-bold tracking-tight"
+                                  style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
+                                >
+                                  Plan
+                                </h1>
+                                {hasCustomScopeFilter && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setScope('all')}
+                                    className="inline-flex items-center gap-1 h-7 px-3 rounded-full glass-btn text-xs font-medium"
+                                    style={{ color: 'var(--text-primary)' }}
+                                  >
+                                    {scopeTitle}
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              {desktopViewSwitcher}
+                              {filterToolbar}
+                            </div>
+                          </div>
+
+                          {activeFilterSummary}
+
+                          <CalendarView
+                            tasks={filteredTasks}
+                            allTasks={store.tasks}
+                            categories={store.categories}
+                            selectedId={selectedTaskId}
+                            subMode={calendarSubMode}
+                            onSubModeChange={setCalendarSubMode}
+                            topThreeIds={dailyPlan.getPlanForDate(today).topThreeIds}
+                            timeBlocks={dailyPlan.timeBlocks}
+                            onSelect={setSelectedTaskId}
+                            onToggleComplete={store.toggleTaskComplete}
+                            onReschedule={(taskId, dueDate) => store.updateTask(taskId, { dueDate })}
+                            onQuickAddOnDate={(title, dueDate) => {
+                              const parsed = parseQuickTask(title, store.categories);
+                              const defaultCategory = scope.startsWith('category:')
+                                ? scope.slice('category:'.length)
+                                : store.categories[0]?.id;
+                              store.addTask({
+                                title: parsed.title || title,
+                                priority: parsed.priority ?? 'medium',
+                                categoryId: parsed.categoryId ?? defaultCategory,
+                                dueDate,
+                                recurrence: parsed.recurrence ?? undefined,
+                                tags: parsed.tags,
                               });
-                              playSound('click');
-                              triggerHaptic('select');
                             }}
-                            className="relative w-10 h-6 rounded-full transition-colors border"
-                            style={{
-                              backgroundColor: store.preferences.density === 'compact' ? 'var(--accent)' : 'var(--bg-glass)',
-                              borderColor: 'var(--border-glass-strong)',
+                            onUpsertTimeBlock={dailyPlan.upsertTimeBlock}
+                            onMoveTimeBlock={dailyPlan.moveTimeBlock}
+                            onResizeTimeBlock={dailyPlan.resizeTimeBlock}
+                            onRemoveTimeBlock={dailyPlan.removeTimeBlock}
+                            onQuickAddAndBlock={(title, date, startMinute, durationMinutes) => {
+                              const parsed = parseQuickTask(title, store.categories);
+                              const defaultCategory = scope.startsWith('category:')
+                                ? scope.slice('category:'.length)
+                                : store.categories[0]?.id;
+                              const created = store.addTask({
+                                title: parsed.title || title,
+                                priority: parsed.priority ?? 'medium',
+                                categoryId: parsed.categoryId ?? defaultCategory,
+                                dueDate: date,
+                                recurrence: parsed.recurrence ?? undefined,
+                                tags: parsed.tags,
+                              });
+                              if (created) {
+                                dailyPlan.upsertTimeBlock({
+                                  taskId: created.id,
+                                  date,
+                                  startMinute,
+                                  durationMinutes,
+                                });
+                              }
                             }}
-                          >
-                            <span
-                              className="block w-4 h-4 rounded-full transition-transform"
-                              style={{
-                                backgroundColor: store.preferences.density === 'compact' ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                                transform: store.preferences.density === 'compact' ? 'translateX(18px)' : 'translateX(3px)',
-                              }}
-                            />
-                          </button>
-                        </div>
+                            onOpenRitual={handleOpenRitual}
+                            onFocusTask={handleOpenTaskFocus}
+                            findNextOpenMinute={dailyPlan.findNextOpenMinute}
+                          />
+                        </>
+                      )}
 
-                        {activeFilterCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPriorityFilter('all');
-                              store.updatePreferences({ sortMode: 'manual' });
-                              playSound('click');
-                            }}
-                            className="w-full py-1.5 rounded-xl text-xs font-medium text-center border hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
-                            style={{ borderColor: 'var(--border-glass)', color: 'var(--text-muted)' }}
+                      {store.preferences.viewMode === 'list' && (
+                        <>
+                          <HomeHero
+                            scope={scope}
+                            scopeTitle={scopeTitle}
+                            filteredCount={filteredTasks.length}
+                            tasks={store.tasks}
+                            completionLog={store.completionLog}
+                            completedInScope={completedInScope}
+                            onSelectScope={handleSelectScope}
+                            onSelectTask={setSelectedTaskId}
+                            onFocusTask={handleOpenTaskFocus}
+                            onClearCompleted={store.clearCompleted}
+                          />
+
+                          <TopThreePinboard
+                            plan={dailyPlan.getPlanForDate(today)}
+                            tasks={store.tasks}
+                            categories={store.categories}
+                            todayBlocks={dailyPlan.getBlocksForDate(today)}
+                            onOpenRitual={handleOpenRitual}
+                            onOpenTimeBlocks={handleOpenTimeBlocks}
+                            onSelectTask={setSelectedTaskId}
+                            onToggleComplete={store.toggleTaskComplete}
+                            onUnpin={(taskId) => dailyPlan.unpinFromTopThree(taskId, today)}
+                            onFocusTask={handleOpenTaskFocus}
+                          />
+
+                          {/* Mobile / Tablet Silky Sliding Liquid Scope Pills + Clean Scrollable Categories */}
+                          <div className="lg:hidden space-y-2.5">
+                            <ScopePillBar
+                              items={topNavItems}
+                              activeId={scope}
+                              isDarkMode={isDarkMode}
+                              onSelect={handleSelectScope}
+                            />
+
+                            {(store.categories.length > 0 || savedFilters.length > 0 || allTags.length > 0) && (
+                              <div className="overflow-x-auto no-scrollbar -mx-3.5 px-3.5 sm:-mx-6 sm:px-6 pb-0.5">
+                                <SlidingPillGroup
+                                  activeId={
+                                    scope.startsWith('category:') || scope.startsWith('filter:') || scope.startsWith('tag:')
+                                      ? scope
+                                      : null
+                                  }
+                                  scrollActiveIntoView
+                                  className="inline-flex items-center gap-1.5 text-xs"
+                                  pillClassName="rounded-full"
+                                  pillStyle={{
+                                    backgroundColor: 'var(--accent-soft)',
+                                    boxShadow: isDarkMode
+                                      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+                                      : 'inset 0 1px 0 rgba(255, 255, 255, 0.9)',
+                                  }}
+                                >
+                                  {store.categories.map((cat) => {
+                                    const s: FilterScope = `category:${cat.id}`;
+                                    const active = scope === s;
+                                    return (
+                                      <button
+                                        key={cat.id}
+                                        type="button"
+                                        data-pill-id={s}
+                                        onClick={() => {
+                                          setScope(active ? 'all' : s);
+                                          playSound('click');
+                                          triggerHaptic('select');
+                                        }}
+                                        className="relative z-10 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-full font-semibold transition-colors duration-200 active:scale-95"
+                                        style={{
+                                          color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                                        }}
+                                      >
+                                        <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: cat.color }} />
+                                        {cat.name}
+                                      </button>
+                                    );
+                                  })}
+                                  {savedFilters.map((filter) => {
+                                    const s: FilterScope = `filter:${filter.id}`;
+                                    const active = scope === s;
+                                    return (
+                                      <button
+                                        key={filter.id}
+                                        type="button"
+                                        data-pill-id={s}
+                                        onClick={() => {
+                                          setScope(active ? 'all' : s);
+                                          playSound('click');
+                                          triggerHaptic('select');
+                                        }}
+                                        className="relative z-10 inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-full font-semibold transition-colors duration-200 active:scale-95"
+                                        style={{
+                                          color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                                        }}
+                                      >
+                                        <SlidersHorizontal className="w-3 h-3 opacity-70" />
+                                        {filter.name}
+                                      </button>
+                                    );
+                                  })}
+                                  {allTags.slice(0, 8).map(({ tag }) => {
+                                    const s: FilterScope = `tag:${tag}`;
+                                    const active = scope === s;
+                                    return (
+                                      <button
+                                        key={tag}
+                                        type="button"
+                                        data-pill-id={s}
+                                        onClick={() => {
+                                          setScope(active ? 'all' : s);
+                                          playSound('click');
+                                          triggerHaptic('select');
+                                        }}
+                                        className="relative z-10 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-full font-semibold transition-colors duration-200 active:scale-95"
+                                        style={{
+                                          color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                                        }}
+                                      >
+                                        #{tag}
+                                      </button>
+                                    );
+                                  })}
+                                </SlidingPillGroup>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Elevated Smart Quick-Add Composer */}
+                          <form
+                            onSubmit={handleQuickSubmit}
+                            className="liquid-glass rounded-[22px] px-3.5 py-2.5 sm:px-4 sm:py-3 transition-shadow focus-within:ring-1"
+                            style={{ '--tw-ring-color': 'var(--accent-ring)' } as React.CSSProperties}
                           >
-                            Reset view filters
-                          </button>
+                            <div className="flex items-center gap-3">
+                              <span
+                                className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"
+                                style={{
+                                  backgroundColor: 'var(--accent-soft)',
+                                  color: 'var(--text-primary)',
+                                }}
+                              >
+                                <Plus className="w-4 h-4" strokeWidth={2.2} />
+                              </span>
+                              <input
+                                ref={quickInputRef}
+                                value={quickDraft}
+                                onFocus={() => setQuickOpen(true)}
+                                onChange={(e) => setQuickDraft(e.target.value)}
+                                placeholder="Capture a task… !urgent #work +tag @today ~daily"
+                                maxLength={200}
+                                className="flex-1 bg-transparent text-sm sm:text-[15px] focus:outline-none min-w-0 placeholder:opacity-70"
+                                style={{ color: 'var(--text-primary)' }}
+                              />
+                              {quickDraft.trim() ? (
+                                <button
+                                  type="submit"
+                                  className="px-4 h-8 rounded-full glass-btn-accent text-xs font-semibold whitespace-nowrap shrink-0"
+                                >
+                                  Add
+                                </button>
+                              ) : (
+                                <kbd
+                                  className="hidden sm:inline-flex items-center justify-center px-2 h-6 rounded-md text-[10px] font-mono-num border shrink-0"
+                                  style={{ borderColor: 'var(--border-glass)', color: 'var(--text-muted)' }}
+                                >
+                                  /
+                                </kbd>
+                              )}
+                            </div>
+
+                            <AnimatePresence initial={false}>
+                              {quickOpen && (
+                                <motion.div
+                                  initial={{ opacity: 0, y: -4 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0, y: -4 }}
+                                  transition={{ duration: 0.14 }}
+                                  className="flex flex-wrap items-center justify-between gap-2 pt-2.5 mt-2.5 border-t"
+                                  style={{ borderColor: 'var(--border-glass)' }}
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <SlidingPillGroup
+                                      activeId={quickPriority}
+                                      className="inline-flex items-center p-0.5 rounded-full border"
+                                      style={{
+                                        backgroundColor: 'var(--bg-input)',
+                                        borderColor: 'var(--border-glass)',
+                                      }}
+                                      pillClassName="rounded-full transition-colors duration-200"
+                                      pillStyle={{
+                                        backgroundColor: PRIORITY_META[quickPriority].bg,
+                                        boxShadow: `inset 0 0 0 1px ${PRIORITY_META[quickPriority].color}`,
+                                      }}
+                                    >
+                                      {(['urgent', 'high', 'medium', 'low'] as Priority[]).map((p) => {
+                                        const active = quickPriority === p;
+                                        const meta = PRIORITY_META[p];
+                                        return (
+                                          <button
+                                            key={p}
+                                            type="button"
+                                            data-pill-id={p}
+                                            onClick={() => {
+                                              setQuickPriority(p);
+                                              playSound('click');
+                                              triggerHaptic('select');
+                                            }}
+                                            className="relative z-10 px-2.5 py-1 rounded-full text-xs font-semibold transition-colors duration-200 active:scale-95"
+                                            style={{
+                                              color: active ? meta.color : 'var(--text-muted)',
+                                            }}
+                                          >
+                                            {meta.label}
+                                          </button>
+                                        );
+                                      })}
+                                    </SlidingPillGroup>
+                                    <button
+                                      type="button"
+                                      onClick={() => setQuickDue(quickDue === today ? '' : today)}
+                                      className={`px-3 py-1 rounded-full text-xs font-medium ${
+                                        quickDue === today ? 'glass-btn-accent' : 'glass-btn'
+                                      }`}
+                                      style={quickDue === today ? undefined : { color: 'var(--text-primary)' }}
+                                    >
+                                      Today
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setQuickDue(quickDue === tomorrowISO() ? '' : tomorrowISO())}
+                                      className={`px-3 py-1 rounded-full text-xs font-medium ${
+                                        quickDue === tomorrowISO() ? 'glass-btn-accent' : 'glass-btn'
+                                      }`}
+                                      style={quickDue === tomorrowISO() ? undefined : { color: 'var(--text-primary)' }}
+                                    >
+                                      Tomorrow
+                                    </button>
+                                  </div>
+                                  <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                    <span className="hidden sm:inline">Enter to add · Esc to close</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setQuickOpen(false)}
+                                      className="w-7 h-7 rounded-full glass-btn flex items-center justify-center"
+                                      style={{ color: 'var(--text-primary)' }}
+                                      aria-label="Hide options"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </form>
+
+                          {/* Workspace Toolbar */}
+                          <div className="flex items-center justify-between gap-2.5 pt-0.5">
+                            <div className="flex items-center gap-2.5">
+                              {desktopViewSwitcher}
+                              <span
+                                className="lg:hidden text-xs font-semibold tracking-wide px-1"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {scopeTitle} · {filteredTasks.length}
+                              </span>
+                            </div>
+                            {filterToolbar}
+                          </div>
+
+                          {activeFilterSummary}
+
+                          <div className="relative overflow-x-clip">
+                            <AnimatePresence mode="wait" initial={false}>
+                              <motion.div
+                                key={`${scope}:list`}
+                                initial={{ opacity: 0, x: scopeDirection * 18 }}
+                                animate={{ opacity: 1, x: 0 }}
+                                exit={{ opacity: 0, x: scopeDirection * -14 }}
+                                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                              >
+                                {scope === 'completed' && completedInScope > 0 && (
+                                  <div className="flex items-center justify-end pb-2.5">
+                                    <button
+                                      type="button"
+                                      onClick={store.clearCompleted}
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full glass-btn text-xs font-medium text-red-400"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      Clear all ({completedInScope})
+                                    </button>
+                                  </div>
+                                )}
+
+                                {filteredTasks.length === 0 ? (
+                                  <div className="liquid-glass rounded-[26px] py-16 px-6 text-center flex flex-col items-center gap-3">
+                                    <div
+                                      className="w-11 h-11 rounded-full flex items-center justify-center mb-1"
+                                      style={{
+                                        backgroundColor: 'var(--accent-soft)',
+                                        color: 'var(--text-primary)',
+                                      }}
+                                    >
+                                      {scope === 'completed' ? (
+                                        <CheckCircle2 className="w-5 h-5" strokeWidth={1.8} />
+                                      ) : (
+                                        <Inbox className="w-5 h-5" strokeWidth={1.8} />
+                                      )}
+                                    </div>
+                                    <p
+                                      className="text-lg font-display font-semibold tracking-tight"
+                                      style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
+                                    >
+                                      {searchQuery || priorityFilter !== 'all'
+                                        ? 'No matching tasks'
+                                        : scope === 'completed'
+                                        ? 'Nothing completed yet'
+                                        : 'Everything is clear'}
+                                    </p>
+                                    <p className="text-sm max-w-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                      {searchQuery || priorityFilter !== 'all'
+                                        ? 'Try clearing your search or priority filter to see everything.'
+                                        : 'Add a task above to plan your day, or press Ctrl+K for quick actions.'}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (searchQuery || priorityFilter !== 'all') {
+                                          setSearchQuery('');
+                                          setPriorityFilter('all');
+                                        } else {
+                                          quickInputRef.current?.focus();
+                                        }
+                                      }}
+                                      className="mt-2 inline-flex items-center gap-1.5 h-9 px-5 rounded-full glass-btn-accent text-xs font-semibold"
+                                    >
+                                      {searchQuery || priorityFilter !== 'all' ? 'Reset filters' : 'Add a task'}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <DndContext
+                                    sensors={sensors}
+                                    collisionDetection={closestCenter}
+                                    onDragStart={handleListDragStart}
+                                    onDragEnd={handleListDragEnd}
+                                  >
+                                    <SortableContext
+                                      items={filteredTasks.map((t) => t.id)}
+                                      strategy={verticalListSortingStrategy}
+                                    >
+                                        <div className={store.preferences.density === 'compact' ? 'space-y-1.5' : 'space-y-2.5'}>
+                                          {filteredTasks.map((task) => (
+                                            <TaskRow
+                                              key={task.id}
+                                              task={task}
+                                              category={categoryMap.get(task.categoryId)}
+                                              isSelected={selectedTaskId === task.id}
+                                              isFocused={focusedTaskId === task.id}
+                                              isTopThree={dailyPlan.isTaskInTopThree(task.id, today)}
+                                              timeBlock={dailyPlan.getTaskBlock(task.id, today)}
+                                              density={store.preferences.density}
+                                              onSelect={setSelectedTaskId}
+                                              onToggleComplete={store.toggleTaskComplete}
+                                              onToggleSubtask={handleToggleSubtask}
+                                              onFilterTag={(tag) => handleSelectScope(`tag:${tag}`)}
+                                              onToggleTopThree={handleToggleTopThree}
+                                              onFocus={handleOpenTaskFocus}
+                                              onDelete={store.deleteTask}
+                                            />
+                                          ))}
+                                        </div>
+                                      </SortableContext>
+
+                                      <DragOverlay dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }}>
+                                        {activeDragTask ? (
+                                          <TaskRow
+                                            task={activeDragTask}
+                                            category={categoryMap.get(activeDragTask.categoryId)}
+                                            isSelected={false}
+                                            density={store.preferences.density}
+                                            onSelect={() => {}}
+                                            onToggleComplete={() => {}}
+                                            onToggleSubtask={() => {}}
+                                            onFocus={() => {}}
+                                            onDelete={() => {}}
+                                            isOverlay
+                                          />
+                                        ) : null}
+                                      </DragOverlay>
+                                    </DndContext>
+                                  )}
+                                </motion.div>
+                              </AnimatePresence>
+                            </div>
+                          </>
                         )}
                       </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              </div>
-              )}
-            </div>
-
-            {/* Quiet Active Filter Summary (only when filtering outside Focus view) */}
-            {!isFocusView && (searchQuery || priorityFilter !== 'all') && (
-              <div className="flex flex-wrap items-center gap-2 text-xs px-1" style={{ color: 'var(--text-muted)' }}>
-                <span className="font-mono-num">
-                  {filteredTasks.length} {filteredTasks.length === 1 ? 'result' : 'results'}
-                </span>
-                {priorityFilter !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setPriorityFilter('all')}
-                    className="inline-flex items-center gap-1 hover:underline underline-offset-4"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    · {priorityFilter} <X className="w-3 h-3" />
-                  </button>
-                )}
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="inline-flex items-center gap-1 hover:underline underline-offset-4"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    · “{searchQuery}” <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Main Task Surface: List, Board, Calendar, or Focus */}
-            {isFocusView ? (
-              <PomodoroView
-                pomodoro={pomodoro}
-                tasks={store.tasks}
-                onToggleComplete={store.toggleTaskComplete}
-                onToggleSubtask={handleToggleSubtask}
-                onSelectTask={setSelectedTaskId}
-              />
-            ) : store.preferences.viewMode === 'calendar' ? (
-              <CalendarView
-                tasks={filteredTasks}
-                categories={store.categories}
-                selectedId={selectedTaskId}
-                onSelect={setSelectedTaskId}
-                onToggleComplete={store.toggleTaskComplete}
-                onReschedule={(taskId, dueDate) => store.updateTask(taskId, { dueDate })}
-                onQuickAddOnDate={(title, dueDate) => {
-                  const parsed = parseQuickTask(title, store.categories);
-                  const defaultCategory = scope.startsWith('category:')
-                    ? scope.slice('category:'.length)
-                    : store.categories[0]?.id;
-                  store.addTask({
-                    title: parsed.title || title,
-                    priority: parsed.priority ?? 'medium',
-                    categoryId: parsed.categoryId ?? defaultCategory,
-                    dueDate,
-                    recurrence: parsed.recurrence ?? undefined,
-                    tags: parsed.tags,
-                  });
-                }}
-              />
-            ) : store.preferences.viewMode === 'board' ? (
-              <BoardView
-                tasks={filteredTasks}
-                categories={store.categories}
-                selectedId={selectedTaskId}
-                density={store.preferences.density}
-                onSelect={setSelectedTaskId}
-                onToggleComplete={store.toggleTaskComplete}
-                onQuickAdd={handleBoardQuickAdd}
-                onCommitOrders={store.commitTaskOrders}
-              />
-            ) : filteredTasks.length === 0 ? (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="liquid-glass rounded-[26px] py-16 px-6 text-center flex flex-col items-center gap-3"
-              >
-                <div
-                  className="w-11 h-11 rounded-full flex items-center justify-center mb-1"
-                  style={{
-                    backgroundColor: 'var(--accent-soft)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {scope === 'completed' ? (
-                    <CheckCircle2 className="w-5 h-5" strokeWidth={1.8} />
-                  ) : (
-                    <Inbox className="w-5 h-5" strokeWidth={1.8} />
-                  )}
-                </div>
-                <p
-                  className="text-lg font-display font-semibold tracking-tight"
-                  style={{ color: 'var(--text-primary)', textWrap: 'balance' }}
-                >
-                  {searchQuery || priorityFilter !== 'all'
-                    ? 'No matching tasks'
-                    : scope === 'completed'
-                    ? 'Nothing completed yet'
-                    : 'Everything is clear'}
-                </p>
-                <p className="text-sm max-w-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  {searchQuery || priorityFilter !== 'all'
-                    ? 'Try clearing your search or priority filter to see everything.'
-                    : 'Add a task above to plan your day, or press Ctrl+K for quick actions.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (searchQuery || priorityFilter !== 'all') {
-                      setSearchQuery('');
-                      setPriorityFilter('all');
-                    } else {
-                      quickInputRef.current?.focus();
-                    }
-                  }}
-                  className="mt-2 inline-flex items-center gap-1.5 h-9 px-5 rounded-full text-xs font-semibold transition-transform active:scale-95"
-                  style={{
-                    backgroundColor: 'var(--accent)',
-                    color: 'var(--accent-contrast)',
-                  }}
-                >
-                  {searchQuery || priorityFilter !== 'all' ? 'Reset filters' : 'Add a task'}
-                </button>
-              </motion.div>
-            ) : (
-              <DndContext
-                sensors={sensors}
-                collisionDetection={closestCenter}
-                onDragStart={handleListDragStart}
-                onDragEnd={handleListDragEnd}
-              >
-                <SortableContext
-                  items={filteredTasks.map((t) => t.id)}
-                  strategy={verticalListSortingStrategy}
-                >
-                  <div className={store.preferences.density === 'compact' ? 'space-y-1.5' : 'space-y-2.5'}>
-                    {filteredTasks.map((task) => (
-                      <TaskRow
-                        key={task.id}
-                        task={task}
-                        category={categoryMap.get(task.categoryId)}
-                        isSelected={selectedTaskId === task.id}
-                        isFocused={focusedTaskId === task.id}
-                        density={store.preferences.density}
-                        onSelect={setSelectedTaskId}
-                        onToggleComplete={store.toggleTaskComplete}
-                        onToggleSubtask={handleToggleSubtask}
-                        onFilterTag={(tag) => setScope(`tag:${tag}`)}
-                        onFocus={handleOpenTaskFocus}
-                        onDelete={store.deleteTask}
-                      />
-                    ))}
+                    </AnimatePresence>
                   </div>
-                </SortableContext>
+                );
+              })()}
+            </section>
 
-                <DragOverlay dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }}>
-                  {activeDragTask ? (
-                    <TaskRow
-                      task={activeDragTask}
-                      category={categoryMap.get(activeDragTask.categoryId)}
-                      isSelected={false}
-                      density={store.preferences.density}
-                      onSelect={() => {}}
-                      onToggleComplete={() => {}}
-                      onToggleSubtask={() => {}}
-                      onFocus={() => {}}
-                      onDelete={() => {}}
-                      isOverlay
-                    />
-                  ) : null}
-                </DragOverlay>
-              </DndContext>
-            )}
-          </section>
-
-          {/* Desktop Right Inspector / Mobile Bottom Sheet */}
-          <TaskInspector
-            task={selectedTask}
-            categories={store.categories}
-            suggestedTags={suggestedTags}
-            remindersEnabled={store.preferences.remindersEnabled}
-            onEnableReminders={() => store.updatePreferences({ remindersEnabled: true })}
-            onClose={() => setSelectedTaskId(null)}
-            onUpdate={store.updateTask}
-            onDelete={store.deleteTask}
-            onFocus={handleOpenTaskFocus}
-          />
+            {/* Desktop Right Inspector / Mobile Bottom Sheet */}
+            <TaskInspector
+              task={selectedTask}
+              categories={store.categories}
+              suggestedTags={suggestedTags}
+              remindersEnabled={store.preferences.remindersEnabled}
+              isTopThree={selectedTask ? dailyPlan.isTaskInTopThree(selectedTask.id, today) : false}
+              todayBlock={selectedTask ? dailyPlan.getTaskBlock(selectedTask.id, today) : null}
+              onEnableReminders={() => store.updatePreferences({ remindersEnabled: true })}
+              onClose={() => setSelectedTaskId(null)}
+              onUpdate={store.updateTask}
+              onDelete={store.deleteTask}
+              onFocus={handleOpenTaskFocus}
+              onToggleTopThree={handleToggleTopThree}
+              onUpsertTimeBlock={dailyPlan.upsertTimeBlock}
+              onRemoveTimeBlock={dailyPlan.removeTimeBlock}
+              findNextOpenMinute={dailyPlan.findNextOpenMinute}
+              onAttachmentOverlayChange={handleAttachmentOverlayChange}
+            />
         </main>
 
-        {/* Mobile Floating Liquid Glass Pill Dock + Inline Task Add Button */}
-        <div className="lg:hidden fixed bottom-3 inset-x-3 z-30 pb-safe pointer-events-none flex items-center justify-center gap-2.5 max-w-[460px] mx-auto">
+        {/* Mobile Floating Liquid Glass Pill Dock (4 tabs: Home, Board, Plan, Focus) + Inline Task Add Button */}
+        <motion.div
+          initial={{ y: 24, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          transition={LIQUID_PILL_SPRING}
+          className="lg:hidden fixed bottom-3 inset-x-3 z-30 pb-safe pointer-events-none flex items-center justify-center gap-2 max-w-[420px] mx-auto"
+        >
           <nav
+            ref={dockNavRef}
             aria-label="Primary navigation"
-            className="pointer-events-auto relative flex-1 h-[58px] rounded-full p-1.5 grid grid-cols-5 items-center border"
+            onPointerDown={(e) => {
+              dockScrubRef.current = { active: true, startX: e.clientX, moved: false, hover: null };
+            }}
+            onPointerMove={(e) => {
+              const s = dockScrubRef.current;
+              const nav = dockNavRef.current;
+              if (!s.active || !nav) return;
+              if (!s.moved && Math.abs(e.clientX - s.startX) > 10) {
+                s.moved = true;
+                try {
+                  nav.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore capture error
+                }
+              }
+              if (!s.moved) return;
+              const rect = nav.getBoundingClientRect();
+              const innerW = Math.max(1, rect.width - 12);
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left - 6) / innerW));
+              const pct = Math.min(300, Math.max(0, (ratio * 4 - 0.5) * 100));
+              const idx = Math.min(3, Math.max(0, Math.floor(ratio * 4)));
+              const targetMode = VIEW_ORDER_LIST[idx];
+              setDockScrubPct(pct);
+              if (s.hover !== targetMode) {
+                s.hover = targetMode;
+                setDockHoverMode(targetMode);
+                triggerHaptic('select');
+              }
+            }}
+            onPointerUp={() => {
+              const s = dockScrubRef.current;
+              dockScrubRef.current = { active: false, startX: 0, moved: false, hover: null };
+              if (s.moved) {
+                ignoreDockClickRef.current = true;
+                window.setTimeout(() => {
+                  ignoreDockClickRef.current = false;
+                }, 80);
+                if (s.hover && s.hover !== store.preferences.viewMode) {
+                  navigateViewMode(s.hover);
+                  playSound('click');
+                }
+              }
+              setDockScrubPct(null);
+              setDockHoverMode(null);
+            }}
+            onPointerCancel={() => {
+              dockScrubRef.current = { active: false, startX: 0, moved: false, hover: null };
+              setDockScrubPct(null);
+              setDockHoverMode(null);
+            }}
+            className="pointer-events-auto specular-surface relative flex-1 h-[62px] rounded-full p-1.5 grid grid-cols-4 items-center border overflow-hidden touch-none"
             style={{
               backgroundColor: isDarkMode
-                ? 'rgba(14, 14, 16, 0.76)'
+                ? 'rgba(14, 14, 16, 0.74)'
                 : 'rgba(255, 255, 255, 0.78)',
-              backdropFilter: 'blur(30px) saturate(190%)',
-              WebkitBackdropFilter: 'blur(30px) saturate(190%)',
+              backdropFilter: 'blur(32px) saturate(195%)',
+              WebkitBackdropFilter: 'blur(32px) saturate(195%)',
               borderColor: isDarkMode
                 ? 'rgba(255, 255, 255, 0.14)'
                 : 'rgba(17, 17, 19, 0.09)',
               boxShadow: isDarkMode
-                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.04), 0 18px 42px rgba(0, 0, 0, 0.62)'
+                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.04), 0 18px 44px rgba(0, 0, 0, 0.66)'
                 : 'inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(17, 17, 19, 0.04), 0 16px 38px rgba(17, 17, 19, 0.14)',
             }}
           >
+            {/* Permanently mounted 120fps gliding liquid pill across 4 tabs (supports tap & touch-scrub) */}
+            <motion.span
+              aria-hidden="true"
+              initial={false}
+              animate={{
+                x: `${dockScrubPct ?? VIEW_ORDER[store.preferences.viewMode] * 100}%`,
+                scaleX: dockScrubPct !== null ? 1.07 : 1,
+                scaleY: dockScrubPct !== null ? 0.94 : 1,
+              }}
+              transition={
+                dockScrubPct !== null
+                  ? { type: 'spring', stiffness: 700, damping: 38, mass: 0.4 }
+                  : LIQUID_PILL_SPRING
+              }
+              className="pointer-events-none absolute top-1.5 bottom-1.5 left-1.5 w-[calc((100%-12px)/4)] rounded-full border will-change-transform"
+              style={{
+                background: isDarkMode
+                  ? 'linear-gradient(180deg, rgba(255,255,255,0.24) 0%, rgba(255,255,255,0.09) 100%)'
+                  : 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(17,17,19,0.06) 100%)',
+                borderColor: isDarkMode
+                  ? 'rgba(255, 255, 255, 0.28)'
+                  : 'rgba(17, 17, 19, 0.08)',
+                boxShadow: isDarkMode
+                  ? 'inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 6px 18px rgba(0, 0, 0, 0.42)'
+                  : 'inset 0 1px 0 rgba(255, 255, 255, 1), 0 4px 12px rgba(17, 17, 19, 0.1)',
+              }}
+            />
+
             {(
               [
                 {
                   id: 'list',
                   label: 'Home',
                   icon: Home,
-                  active: !showSync && !showSettings && store.preferences.viewMode === 'list',
-                  animate: { y: -1, scale: 1.08, rotate: 0 },
+                  active:
+                    !showSync &&
+                    !showSettings &&
+                    (dockHoverMode ?? store.preferences.viewMode) === 'list',
+                  animate: { y: -1, scale: 1.09 },
+                  livePulse: false,
                   onClick: () => {
-                    store.updatePreferences({ viewMode: 'list' });
-                    setScope('all');
+                    if (ignoreDockClickRef.current) return;
+                    navigateViewMode('list');
                     playSound('click');
                     triggerHaptic('select');
                   },
@@ -1437,10 +1982,15 @@ export default function App() {
                   id: 'board',
                   label: 'Board',
                   icon: LayoutGrid,
-                  active: !showSync && !showSettings && store.preferences.viewMode === 'board',
-                  animate: { y: -1, scale: 1.08, rotate: 0 },
+                  active:
+                    !showSync &&
+                    !showSettings &&
+                    (dockHoverMode ?? store.preferences.viewMode) === 'board',
+                  animate: { y: -1, scale: 1.09 },
+                  livePulse: false,
                   onClick: () => {
-                    store.updatePreferences({ viewMode: 'board' });
+                    if (ignoreDockClickRef.current) return;
+                    navigateViewMode('board');
                     playSound('click');
                     triggerHaptic('select');
                   },
@@ -1449,108 +1999,79 @@ export default function App() {
                   id: 'calendar',
                   label: 'Plan',
                   icon: CalendarRange,
-                  active: !showSync && !showSettings && store.preferences.viewMode === 'calendar',
-                  animate: { y: -1, scale: 1.08, rotate: 0 },
+                  active:
+                    !showSync &&
+                    !showSettings &&
+                    (dockHoverMode ?? store.preferences.viewMode) === 'calendar',
+                  animate: { y: -1, scale: 1.09 },
+                  livePulse: false,
                   onClick: () => {
-                    store.updatePreferences({ viewMode: 'calendar' });
+                    if (ignoreDockClickRef.current) return;
+                    navigateViewMode('calendar');
                     playSound('click');
                     triggerHaptic('select');
                   },
                 },
                 {
-                  id: 'sync',
-                  label: 'Sync',
-                  icon: RefreshCw,
-                  active: showSync,
-                  badge: store.sync.status === 'synced',
-                  animate: { y: -1, scale: 1.06, rotate: 180 },
+                  id: 'focus',
+                  label: 'Focus',
+                  icon: Timer,
+                  active:
+                    !showSync &&
+                    !showSettings &&
+                    (dockHoverMode ?? store.preferences.viewMode) === 'focus',
+                  animate: { y: -1, scale: 1.09 },
+                  livePulse: pomodoro.running && store.preferences.viewMode !== 'focus',
                   onClick: () => {
-                    setShowSync(true);
+                    if (ignoreDockClickRef.current) return;
+                    navigateViewMode('focus');
                     playSound('click');
-                    triggerHaptic('tap');
-                  },
-                },
-                {
-                  id: 'settings',
-                  label: 'Settings',
-                  icon: Settings,
-                  active: showSettings,
-                  animate: { y: -1, scale: 1.06, rotate: 60 },
-                  onClick: () => {
-                    setShowSettings(true);
-                    playSound('click');
-                    triggerHaptic('tap');
+                    triggerHaptic('select');
                   },
                 },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
               return (
-                <motion.button
+                <button
                   key={item.id}
                   type="button"
-                  whileTap={{ scale: 0.9 }}
-                  transition={{ type: 'spring', stiffness: 560, damping: 26 }}
                   onClick={item.onClick}
                   aria-label={item.label}
-                  className="relative h-full rounded-full flex flex-col items-center justify-center gap-0.5 select-none"
+                  className="relative z-10 h-full rounded-full flex flex-col items-center justify-center gap-1 px-1 select-none transition-colors duration-200 active:scale-95"
                   style={{
                     color: item.active
                       ? isDarkMode
                         ? '#FFFFFF'
                         : '#111113'
                       : isDarkMode
-                      ? 'rgba(255, 255, 255, 0.54)'
-                      : 'rgba(17, 17, 19, 0.5)',
+                      ? 'rgba(255, 255, 255, 0.56)'
+                      : 'rgba(17, 17, 19, 0.52)',
                   }}
                 >
-                  {item.active && (
-                    <motion.span
-                      layoutId="mobile-nav-liquid-pill"
-                      transition={{ type: 'spring', stiffness: 420, damping: 30, mass: 0.68 }}
-                      className="absolute inset-0 rounded-full border"
-                      style={{
-                        background: isDarkMode
-                          ? 'linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.08) 100%)'
-                          : 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(17,17,19,0.05) 100%)',
-                        borderColor: isDarkMode
-                          ? 'rgba(255, 255, 255, 0.24)'
-                          : 'rgba(17, 17, 19, 0.08)',
-                        boxShadow: isDarkMode
-                          ? 'inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 4px 14px rgba(0, 0, 0, 0.35)'
-                          : 'inset 0 1px 0 rgba(255, 255, 255, 1), 0 3px 10px rgba(17, 17, 19, 0.09)',
-                      }}
-                    />
-                  )}
                   <motion.span
-                    animate={item.active ? item.animate : { y: 0, scale: 1, rotate: 0 }}
-                    transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-                    className="relative z-10 flex items-center justify-center"
+                    animate={item.active ? item.animate : { y: 0, scale: 1 }}
+                    transition={FLOW_ELASTIC_SPRING}
+                    className="relative flex items-center justify-center"
                   >
                     <Icon
                       className="w-[18px] h-[18px]"
-                      strokeWidth={item.active ? 2.25 : 1.8}
+                      strokeWidth={item.active ? 2.3 : 1.8}
                     />
-                    {'badge' in item && item.badge && (
+                    {item.livePulse && (
                       <span
-                        className="absolute -top-0.5 -right-1 w-1.5 h-1.5 rounded-full"
-                        style={{ backgroundColor: '#10b981' }}
+                        className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-emerald-400 animate-pulse"
+                        aria-hidden="true"
                       />
                     )}
                   </motion.span>
-                  <motion.span
-                    animate={{
-                      opacity: item.active ? 1 : 0.78,
-                      y: item.active ? -0.5 : 0,
-                    }}
-                    transition={{ duration: 0.16 }}
-                    className={`relative z-10 text-[9.5px] leading-none tracking-tight ${
-                      item.active ? 'font-semibold' : 'font-medium'
-                    }`}
+                  <span
+                    className="text-[10.5px] leading-none tracking-[-0.01em] font-semibold whitespace-nowrap"
+                    style={{ opacity: item.active ? 1 : 0.82 }}
                   >
                     {item.label}
-                  </motion.span>
-                </motion.button>
+                  </span>
+                </button>
               );
             })}
           </nav>
@@ -1560,28 +2081,18 @@ export default function App() {
             type="button"
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.86, rotate: 90 }}
-            transition={{ type: 'spring', stiffness: 520, damping: 22 }}
+            transition={FLOW_ELASTIC_SPRING}
             onClick={() => {
               setShowCommand(true);
               playSound('click');
               triggerHaptic('tap');
             }}
             aria-label="Add new task"
-            className="pointer-events-auto w-[58px] h-[58px] rounded-full shrink-0 flex items-center justify-center border select-none"
-            style={{
-              backgroundColor: 'var(--accent)',
-              color: 'var(--accent-contrast)',
-              borderColor: isDarkMode
-                ? 'rgba(255, 255, 255, 0.36)'
-                : 'rgba(255, 255, 255, 0.16)',
-              boxShadow: isDarkMode
-                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 16px 38px rgba(0, 0, 0, 0.65)'
-                : 'inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 16px 34px rgba(17, 17, 19, 0.3)',
-            }}
+            className="pointer-events-auto w-[56px] h-[56px] rounded-full shrink-0 flex items-center justify-center glass-btn-accent select-none"
           >
             <Plus className="w-6 h-6" strokeWidth={2.4} />
           </motion.button>
-        </div>
+        </motion.div>
 
         {/* Notice Toast (Recurring task rollover & due reminders) */}
         <AnimatePresence>
@@ -1601,8 +2112,8 @@ export default function App() {
                 type="button"
                 onClick={store.dismissNotice}
                 aria-label="Dismiss notice"
-                className="p-0.5 rounded hover:bg-black/[0.06] dark:hover:bg-white/10 shrink-0"
-                style={{ color: 'var(--text-muted)' }}
+                className="w-6 h-6 rounded-full glass-btn flex items-center justify-center shrink-0"
+                style={{ color: 'var(--text-primary)' }}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1641,8 +2152,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={store.undoDelete}
-                className="inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap"
-                style={{ color: 'var(--accent)' }}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full glass-btn text-xs font-semibold whitespace-nowrap"
+                style={{ color: 'var(--text-primary)' }}
               >
                 <Undo2 className="w-3.5 h-3.5" />
                 Undo
@@ -1651,8 +2162,8 @@ export default function App() {
                 type="button"
                 onClick={store.dismissUndo}
                 aria-label="Dismiss"
-                className="p-0.5 rounded hover:bg-black/[0.06] dark:hover:bg-white/10"
-                style={{ color: 'var(--text-muted)' }}
+                className="w-6 h-6 rounded-full glass-btn flex items-center justify-center shrink-0"
+                style={{ color: 'var(--text-primary)' }}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1673,8 +2184,14 @@ export default function App() {
 
         <SettingsModal
           open={showSettings}
-          onClose={() => setShowSettings(false)}
+          onClose={handleCloseSettings}
+          subPage={settingsSubPage}
+          onSubPageChange={setSettingsSubPage}
+          searchActive={settingsSearchActive}
+          onSearchActiveChange={setSettingsSearchActive}
           preferences={store.preferences}
+          resolvedThemeId={store.resolvedThemeId}
+          systemIsDark={store.systemIsDark}
           sync={store.sync}
           onUpdate={store.updatePreferences}
           onOpenSync={() => setShowSync(true)}
@@ -1697,6 +2214,32 @@ export default function App() {
           onSave={handleSaveFilter}
         />
 
+        <DailyRitualModal
+          open={showDailyRitual}
+          initialStep={ritualInitialStep}
+          date={today}
+          plan={dailyPlan.getPlanForDate(today)}
+          tasks={store.tasks}
+          categories={store.categories}
+          timeBlocks={dailyPlan.timeBlocks}
+          onClose={() => setShowDailyRitual(false)}
+          onSetTopThree={dailyPlan.setTopThree}
+          onSetIntention={dailyPlan.setDailyIntention}
+          onUpsertBlock={dailyPlan.upsertTimeBlock}
+          onRemoveBlock={dailyPlan.removeTimeBlock}
+          onCompleteRitual={dailyPlan.completeRitual}
+          onQuickCreateTask={(title, dueDate) =>
+            store.addTask({
+              title,
+              priority: 'high',
+              categoryId: store.categories[0]?.id,
+              dueDate,
+            })
+          }
+          onOpenDayView={handleOpenTimeBlocks}
+          findNextOpenMinute={dailyPlan.findNextOpenMinute}
+        />
+
         {/* Floating Mini Pomodoro Pill when away from Focus view */}
         <AnimatePresence>
           {pomodoro.isDirty && !isFocusView && (
@@ -1713,7 +2256,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  store.updatePreferences({ viewMode: 'focus' });
+                  navigateViewMode('focus');
                   playSound('click');
                 }}
                 className="flex items-center gap-2"
@@ -1734,7 +2277,7 @@ export default function App() {
                 type="button"
                 onClick={pomodoro.toggle}
                 aria-label={pomodoro.running ? 'Pause timer' : 'Resume timer'}
-                className="w-7 h-7 rounded-full flex items-center justify-center transition-transform active:scale-90"
+                className="w-7 h-7 rounded-full glass-btn-accent flex items-center justify-center"
                 style={{
                   backgroundColor: pomodoro.phase === 'focus' ? 'var(--accent)' : '#10b981',
                   color: pomodoro.phase === 'focus' ? 'var(--accent-contrast)' : '#04120b',
@@ -1756,17 +2299,20 @@ export default function App() {
           onCreateTask={store.addTask}
           onSelectTask={setSelectedTaskId}
           onToggleView={() =>
-            store.updatePreferences({
-              viewMode: store.preferences.viewMode === 'list' ? 'board' : 'list',
-            })
+            navigateViewMode(store.preferences.viewMode === 'list' ? 'board' : 'list')
           }
-          onSetView={(mode) => store.updatePreferences({ viewMode: mode })}
+          onSetView={navigateViewMode}
           onOpenSync={() => setShowSync(true)}
-          onOpenSettings={() => setShowSettings(true)}
+          onOpenSettings={() => {
+            setSettingsSubPage('root');
+            setShowSettings(true);
+          }}
           onOpenShortcuts={() => setShowShortcuts(true)}
           onToggleSound={() =>
             store.updatePreferences({ soundEnabled: !store.preferences.soundEnabled })
           }
+          onOpenRitual={() => handleOpenRitual('priorities')}
+          onOpenTimeBlocks={handleOpenTimeBlocks}
         />
       </div>
     </MotionConfig>

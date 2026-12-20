@@ -87,14 +87,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm"
+            className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-sm"
           />
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 16 }}
             transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none"
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 pointer-events-none"
           >
             <div
               role="dialog"
@@ -115,10 +115,10 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Close sync dialog"
-                  className="p-2 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-                  style={{ color: 'var(--text-secondary)' }}
+                  className="w-9 h-9 rounded-full glass-btn flex items-center justify-center shrink-0"
+                  style={{ color: 'var(--text-primary)' }}
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
@@ -176,11 +176,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                         <button
                           type="button"
                           onClick={() => copyText(shareUrl, 'link')}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors whitespace-nowrap"
-                          style={{
-                            backgroundColor: 'var(--accent)',
-                            color: 'var(--accent-contrast)',
-                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full glass-btn-accent text-xs font-semibold whitespace-nowrap"
                         >
                           {copied === 'link' ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
                           {copied === 'link' ? 'Copied Link' : 'Copy Link'}
@@ -188,8 +184,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                         <button
                           type="button"
                           onClick={() => copyText(sync.spaceId!, 'key')}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
-                          style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-primary)' }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full glass-btn text-xs font-medium whitespace-nowrap"
+                          style={{ color: 'var(--text-primary)' }}
                         >
                           {copied === 'key' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                           {copied === 'key' ? 'Copied Key' : 'Copy Key'}
@@ -224,7 +220,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     <button
                       type="button"
                       onClick={onDisconnect}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-red-400 hover:bg-red-500/10 transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full glass-btn text-xs font-medium text-red-400 whitespace-nowrap"
                     >
                       <Unlink className="w-3.5 h-3.5" />
                       Disconnect
@@ -253,11 +249,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={handleEnable}
-                      className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-sm font-semibold transition-transform active:scale-[0.99] disabled:opacity-60"
-                      style={{
-                        backgroundColor: 'var(--accent)',
-                        color: 'var(--accent-contrast)',
-                      }}
+                      className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-full glass-btn-accent text-sm font-semibold disabled:opacity-60"
                     >
                       {busy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Cloud className="w-4 h-4" />}
                       Enable Cloud Sync
@@ -287,9 +279,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     <button
                       type="submit"
                       disabled={busy || !joinInput.trim()}
-                      className="w-full py-2.5 px-4 rounded-xl text-sm font-medium border hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors disabled:opacity-50"
+                      className="w-full py-2.5 px-4 rounded-full glass-btn text-sm font-medium disabled:opacity-50"
                       style={{
-                        borderColor: 'var(--border-glass-strong)',
                         color: 'var(--text-primary)',
                       }}
                     >

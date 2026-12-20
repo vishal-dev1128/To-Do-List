@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
+  CalendarClock,
   CalendarDays,
   Cloud,
   Columns3,
@@ -9,6 +10,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Timer,
   Volume2,
   X,
@@ -39,6 +41,8 @@ interface CommandBarProps {
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onToggleSound: () => void;
+  onOpenRitual?: () => void;
+  onOpenTimeBlocks?: () => void;
 }
 
 export const CommandBar: React.FC<CommandBarProps> = ({
@@ -56,6 +60,8 @@ export const CommandBar: React.FC<CommandBarProps> = ({
   onOpenSettings,
   onOpenShortcuts,
   onToggleSound,
+  onOpenRitual,
+  onOpenTimeBlocks,
 }) => {
   const [query, setQuery] = useState('');
 
@@ -130,8 +136,8 @@ export const CommandBar: React.FC<CommandBarProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Close command bar"
-                  className="p-1 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/10"
-                  style={{ color: 'var(--text-muted)' }}
+                  className="w-8 h-8 rounded-full glass-btn flex items-center justify-center shrink-0"
+                  style={{ color: 'var(--text-primary)' }}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -207,6 +213,34 @@ export const CommandBar: React.FC<CommandBarProps> = ({
                     Actions
                   </p>
                   <div className="grid grid-cols-2 gap-1">
+                    {onOpenRitual && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenRitual();
+                          onClose();
+                        }}
+                        className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                        Plan Day (Top 3)
+                      </button>
+                    )}
+                    {onOpenTimeBlocks && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenTimeBlocks();
+                          onClose();
+                        }}
+                        className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <CalendarClock className="w-3.5 h-3.5" />
+                        Today&apos;s Time Blocks
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

@@ -49,14 +49,14 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm"
+            className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-sm"
           />
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 16 }}
             transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none"
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 pointer-events-none"
           >
             <div
               role="dialog"
@@ -80,10 +80,10 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
                   type="button"
                   onClick={onClose}
                   aria-label="Close shortcuts guide"
-                  className="p-2 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-                  style={{ color: 'var(--text-secondary)' }}
+                  className="w-9 h-9 rounded-full glass-btn flex items-center justify-center shrink-0"
+                  style={{ color: 'var(--text-primary)' }}
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 

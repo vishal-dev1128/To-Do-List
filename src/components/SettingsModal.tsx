@@ -9,6 +9,7 @@ import {
   Download,
   HardDrive,
   Keyboard,
+  MonitorSmartphone,
   Moon,
   Palette,
   RotateCcw,
@@ -23,19 +24,26 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { AppPreferences, RowDensity, SyncState, ThemeId } from '../types';
-import { THEME_MAP, THEMES } from '../lib/themes';
+import type { AppearanceMode, AppPreferences, RowDensity, SyncState, ThemeId } from '../types';
+import { THEME_MAP, THEME_PAIR_MAP, THEMES } from '../lib/themes';
 import { playSound } from '../lib/audio';
 import { supportsHaptics, triggerHaptic } from '../lib/haptics';
 import { usePWAInstall } from '../hooks/usePWA';
 import { canUseNotifications, requestReminderPermission } from '../hooks/useReminders';
+import { LIQUID_PILL_SPRING, SlidingPillGroup } from './SlidingPillGroup';
 
-type SettingsSubPage = 'root' | 'themes' | 'display' | 'sound' | 'backups';
+export type SettingsSubPage = 'root' | 'themes' | 'display' | 'sound' | 'backups';
 
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
+  subPage?: SettingsSubPage;
+  onSubPageChange?: (page: SettingsSubPage) => void;
+  searchActive?: boolean;
+  onSearchActiveChange?: (active: boolean) => void;
   preferences: AppPreferences;
+  resolvedThemeId: ThemeId;
+  systemIsDark: boolean;
   sync: SyncState;
   onUpdate: (patch: Partial<AppPreferences>) => void;
   onOpenSync: () => void;
@@ -103,12 +111,10 @@ const ToggleSwitch: React.FC<{
     }}
   >
     <motion.span
-      layout
-      transition={{ type: 'spring', stiffness: 520, damping: 32 }}
-      className="block w-[21px] h-[21px] rounded-full bg-white shadow-sm"
-      style={{
-        marginLeft: checked ? 'auto' : '0',
-      }}
+      initial={false}
+      animate={{ x: checked ? 19 : 0 }}
+      transition={LIQUID_PILL_SPRING}
+      className="block w-[21px] h-[21px] rounded-full bg-white shadow-sm will-change-transform"
     />
   </button>
 );
@@ -116,7 +122,13 @@ const ToggleSwitch: React.FC<{
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onClose,
+  subPage: controlledSubPage,
+  onSubPageChange,
+  searchActive: controlledSearchActive,
+  onSearchActiveChange,
   preferences,
+  resolvedThemeId,
+  systemIsDark,
   sync,
   onUpdate,
   onOpenSync,
@@ -129,8 +141,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  const [subPage, setSubPage] = useState<SettingsSubPage>('root');
-  const [searchActive, setSearchActive] = useState(false);
+  const [internalSubPage, setInternalSubPage] = useState<SettingsSubPage>('root');
+  const [internalSearchActive, setInternalSearchActive] = useState(false);
+  const subPage = controlledSubPage ?? internalSubPage;
+  const setSubPage = (page: SettingsSubPage) => {
+    setInternalSubPage(page);
+    onSubPageChange?.(page);
+  };
+  const searchActive = controlledSearchActive ?? internalSearchActive;
+  const setSearchActive = (active: boolean) => {
+    setInternalSearchActive(active);
+    onSearchActiveChange?.(active);
+  };
   const [query, setQuery] = useState('');
   const [scrolled, setScrolled] = useState(false);
   const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
@@ -143,8 +165,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const notificationsSupported = canUseNotifications();
   const notificationPermission = notificationsSupported ? Notification.permission : 'unsupported';
 
-  const currentTheme = THEME_MAP[preferences.themeId] ?? THEME_MAP.obsidian;
+  const currentTheme = THEME_MAP[resolvedThemeId] ?? THEME_MAP.obsidian;
   const isDark = currentTheme.mode === 'dark';
+  const appearanceMode: AppearanceMode =
+    preferences.appearanceMode ?? (isDark ? 'dark' : 'light');
 
   // Pure ColorOS-inspired palette synced with Obsidian Black & Off-White
   const palette = isDark
@@ -175,12 +199,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) {
-      setSubPage('root');
-      setSearchActive(false);
+      setInternalSubPage('root');
+      onSubPageChange?.('root');
+      setInternalSearchActive(false);
+      onSearchActiveChange?.(false);
       setQuery('');
       setScrolled(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!searchActive && query) {
+      setQuery('');
+      searchInputRef.current?.blur();
+    }
+  }, [searchActive, query]);
 
   const recordHistory = (term: string) => {
     const clean = term.trim();
@@ -192,10 +225,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   };
 
-  const handleToggleDarkMode = () => {
-    onUpdate({ themeId: isDark ? 'quartz' : 'obsidian' });
+  const setAppearanceMode = (mode: AppearanceMode) => {
+    if (mode === 'system') {
+      onUpdate({ appearanceMode: 'system' });
+    } else {
+      const pair = THEME_PAIR_MAP[preferences.themeId] ?? THEME_PAIR_MAP.obsidian;
+      onUpdate({ appearanceMode: mode, themeId: pair[mode] });
+    }
     playSound('theme');
     triggerHaptic('select');
+  };
+
+  const handleToggleDarkMode = () => {
+    setAppearanceMode(isDark ? 'light' : 'dark');
   };
 
   const handleToggleReminders = async () => {
@@ -253,11 +295,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } else if (target === 'toggle_reminders') {
       void handleToggleReminders();
     } else if (target === 'sync') {
-      onClose();
       onOpenSync();
+      playSound('click');
     } else if (target === 'shortcuts') {
-      onClose();
       onOpenShortcuts();
+      playSound('click');
     } else {
       navigateSub(target);
     }
@@ -267,12 +309,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     () => [
       {
         id: 'dark_mode',
-        title: 'Dark mode',
-        subtitle: isDark ? 'Obsidian Black active' : 'Switch from Off-White light',
-        keywords: 'theme light dark mode black white appearance obsidian quartz',
+        title: 'Appearance mode',
+        subtitle:
+          appearanceMode === 'system'
+            ? `System Default · ${systemIsDark ? 'Dark' : 'Light'} active`
+            : `${currentTheme.name} active`,
+        keywords: 'theme light dark mode system default black white appearance obsidian quartz',
         icon: isDark ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />,
         iconColor: '#f59e0b',
-        target: 'toggle_dark',
+        target: 'themes',
       },
       {
         id: 'themes',
@@ -395,7 +440,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               role="dialog"
               aria-modal="true"
               aria-label="Settings"
-              className="pointer-events-auto relative w-full h-full sm:w-[460px] sm:h-[86vh] sm:max-h-[820px] sm:rounded-[34px] overflow-hidden flex flex-col border-0 sm:border shadow-2xl"
+              className="pointer-events-auto relative w-full h-full sm:w-[460px] sm:h-[86vh] sm:max-h-[820px] sm:rounded-[34px] overflow-hidden flex flex-col border-0 sm:border shadow-2xl transition-colors duration-500 ease-out"
               style={{
                 backgroundColor: palette.bg,
                 borderColor: palette.border,
@@ -438,11 +483,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             type="button"
                             onClick={onClose}
                             aria-label="Close settings"
-                            className="w-9 h-9 rounded-full flex items-center justify-center transition-colors"
-                            style={{
-                              backgroundColor: palette.card,
-                              color: palette.textSecondary,
-                            }}
+                            className="w-9 h-9 rounded-full glass-btn flex items-center justify-center"
+                            style={{ color: palette.textPrimary }}
                           >
                             <X className="w-4.5 h-4.5" />
                           </button>
@@ -451,7 +493,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       {/* Pinned Sticky Search Pill Bar (matches reference video animation!) */}
                       <div
-                        className="sticky top-0 z-20 px-4 py-3 transition-colors duration-200"
+                        className="sticky top-0 z-20 px-4 py-3 transition-colors duration-500 ease-out"
                         style={{
                           backgroundColor: scrolled || searchActive ? palette.headerBg : palette.bg,
                           backdropFilter: scrolled || searchActive ? 'blur(20px)' : 'none',
@@ -531,7 +573,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {query.trim() ? (
                                 /* Live Search Results */
                                 <div
-                                  className="rounded-[24px] overflow-hidden"
+                                  className="rounded-[24px] overflow-hidden transition-colors duration-500 ease-out"
                                   style={{ backgroundColor: palette.card }}
                                 >
                                   {searchResults.length === 0 ? (
@@ -593,7 +635,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                           type="button"
                                           whileTap={{ scale: 0.96 }}
                                           onClick={() => handleActionTarget(item.target, item.title)}
-                                          className="rounded-[22px] p-3.5 text-left space-y-2 transition-colors"
+                                          className="rounded-[22px] p-3.5 text-left space-y-2 transition-colors duration-500 ease-out"
                                           style={{ backgroundColor: palette.card }}
                                         >
                                           <span style={{ color: item.iconColor }} className="block">
@@ -673,10 +715,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  onClose();
                                   onOpenSync();
+                                  playSound('click');
                                 }}
-                                className="w-full rounded-[26px] p-4 flex items-center gap-3.5 text-left active:scale-[0.99] transition-transform"
+                                className="w-full rounded-[26px] p-4 flex items-center gap-3.5 text-left active:scale-[0.99] transition-[transform,background-color] duration-500 ease-out"
                                 style={{ backgroundColor: palette.card }}
                               >
                                 <div
@@ -709,31 +751,85 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                               {/* Group 1: Quick Controls */}
                               <div
-                                className="rounded-[26px] overflow-hidden"
+                                className="rounded-[26px] overflow-hidden transition-colors duration-500"
                                 style={{ backgroundColor: palette.card }}
                               >
-                                <div
-                                  onClick={handleToggleDarkMode}
-                                  className="w-full flex items-center gap-3.5 px-4 py-3.5 cursor-pointer select-none"
-                                >
-                                  <span
-                                    className="w-7 h-7 flex items-center justify-center shrink-0"
-                                    style={{ color: '#f59e0b' }}
+                                <div className="px-4 pt-3.5 pb-3.5 space-y-2.5">
+                                  <div className="flex items-center gap-3.5">
+                                    <span
+                                      className="w-7 h-7 flex items-center justify-center shrink-0"
+                                      style={{ color: '#f59e0b' }}
+                                    >
+                                      {appearanceMode === 'system' ? (
+                                        <MonitorSmartphone className="w-[19px] h-[19px]" />
+                                      ) : isDark ? (
+                                        <Moon className="w-[19px] h-[19px]" />
+                                      ) : (
+                                        <Sun className="w-[19px] h-[19px]" />
+                                      )}
+                                    </span>
+                                    <div className="flex-1 min-w-0">
+                                      <span
+                                        className="block text-[15px] font-medium"
+                                        style={{ color: palette.textPrimary }}
+                                      >
+                                        Appearance
+                                      </span>
+                                      <span
+                                        className="block text-[11px]"
+                                        style={{ color: palette.textSecondary }}
+                                      >
+                                        {appearanceMode === 'system'
+                                          ? `System Default · ${systemIsDark ? 'Dark active' : 'Light active'}`
+                                          : isDark
+                                          ? `${currentTheme.name} active`
+                                          : `${currentTheme.name} active`}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <SlidingPillGroup
+                                    activeId={appearanceMode}
+                                    className="grid grid-cols-3 gap-1 p-1 rounded-full"
+                                    style={{ backgroundColor: palette.searchBg }}
+                                    pillClassName="rounded-full"
+                                    pillStyle={{
+                                      backgroundColor: isDark ? '#FFFFFF' : '#111113',
+                                      boxShadow: isDark
+                                        ? '0 4px 12px rgba(0,0,0,0.45)'
+                                        : '0 4px 12px rgba(17,17,19,0.22)',
+                                    }}
                                   >
-                                    {isDark ? <Moon className="w-[19px] h-[19px]" /> : <Sun className="w-[19px] h-[19px]" />}
-                                  </span>
-                                  <span
-                                    className="flex-1 text-[15px] font-medium"
-                                    style={{ color: palette.textPrimary }}
-                                  >
-                                    Dark mode
-                                  </span>
-                                  <ToggleSwitch
-                                    checked={isDark}
-                                    onChange={handleToggleDarkMode}
-                                    label="Toggle dark mode"
-                                    isDark={isDark}
-                                  />
+                                    {(
+                                      [
+                                        { id: 'dark', label: 'Dark', icon: Moon },
+                                        { id: 'light', label: 'Light', icon: Sun },
+                                        { id: 'system', label: 'System', icon: MonitorSmartphone },
+                                      ] as const
+                                    ).map((opt) => {
+                                      const Icon = opt.icon;
+                                      const active = appearanceMode === opt.id;
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          data-pill-id={opt.id}
+                                          onClick={() => setAppearanceMode(opt.id)}
+                                          className="relative z-10 inline-flex items-center justify-center gap-1.5 py-2 rounded-full text-xs font-semibold transition-colors duration-200 active:scale-95"
+                                          style={{
+                                            color: active
+                                              ? isDark
+                                                ? '#050505'
+                                                : '#FFFFFF'
+                                              : palette.textSecondary,
+                                          }}
+                                        >
+                                          <Icon className="w-3.5 h-3.5" />
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </SlidingPillGroup>
                                 </div>
 
                                 <RowDivider />
@@ -741,8 +837,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    onClose();
                                     onOpenSync();
+                                    playSound('click');
                                   }}
                                   className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left active:opacity-75 transition-opacity"
                                 >
@@ -801,7 +897,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                               {/* Group 2: Appearance, Display & Sound */}
                               <div
-                                className="rounded-[26px] overflow-hidden"
+                                className="rounded-[26px] overflow-hidden transition-colors duration-500 ease-out"
                                 style={{ backgroundColor: palette.card }}
                               >
                                 <button
@@ -880,14 +976,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                               {/* Group 3: Productivity & Data */}
                               <div
-                                className="rounded-[26px] overflow-hidden"
+                                className="rounded-[26px] overflow-hidden transition-colors duration-500 ease-out"
                                 style={{ backgroundColor: palette.card }}
                               >
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    onClose();
                                     onOpenShortcuts();
+                                    playSound('click');
                                   }}
                                   className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left active:opacity-75 transition-opacity"
                                 >
@@ -978,7 +1074,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="flex-1 flex flex-col min-h-0"
                   >
                     <div
-                      className="flex items-center justify-between px-4 py-4 shrink-0"
+                      className="flex items-center justify-between px-4 py-4 shrink-0 transition-colors duration-500 ease-out"
                       style={{ backgroundColor: palette.bg }}
                     >
                       <button
@@ -987,10 +1083,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           setSubPage('root');
                           playSound('click');
                         }}
-                        className="inline-flex items-center gap-1 pr-3 py-1 rounded-full text-[15px] font-medium"
+                        className="inline-flex items-center gap-1.5 px-3 h-9 rounded-full glass-btn text-[14px] font-medium"
                         style={{ color: palette.textPrimary }}
                       >
-                        <ChevronLeft className="w-5 h-5" />
+                        <ChevronLeft className="w-4 h-4" />
                         Back
                       </button>
                       <h3 className="text-[15px] font-semibold" style={{ color: palette.textPrimary }}>
@@ -1006,8 +1102,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         onClick={onClose}
                         aria-label="Close settings"
-                        className="w-8 h-8 rounded-full flex items-center justify-center"
-                        style={{ backgroundColor: palette.card, color: palette.textSecondary }}
+                        className="w-9 h-9 rounded-full glass-btn flex items-center justify-center"
+                        style={{ color: palette.textPrimary }}
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -1016,59 +1112,95 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex-1 overflow-y-auto px-4 pb-10 space-y-4">
                       {subPage === 'themes' && (
                         <>
-                          {/* Dark / Light Switcher */}
-                          <div className="rounded-[26px] p-4 space-y-3" style={{ backgroundColor: palette.card }}>
-                            <p className="text-xs font-medium" style={{ color: palette.textSecondary }}>
-                              Appearance
-                            </p>
-                            <div
-                              className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl"
-                              style={{ backgroundColor: palette.searchBg }}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onUpdate({ themeId: 'obsidian' })}
-                                className="inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-semibold transition-colors"
-                                style={{
-                                  backgroundColor: isDark ? '#FFFFFF' : 'transparent',
-                                  color: isDark ? '#050505' : palette.textSecondary,
-                                }}
-                              >
-                                <Moon className="w-3.5 h-3.5" />
-                                Obsidian Dark
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onUpdate({ themeId: 'quartz' })}
-                                className="inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-semibold transition-colors"
-                                style={{
-                                  backgroundColor: !isDark ? '#111113' : 'transparent',
-                                  color: !isDark ? '#FFFFFF' : palette.textSecondary,
-                                }}
-                              >
-                                <Sun className="w-3.5 h-3.5" />
-                                Off-White
-                              </button>
+                          {/* Dark / Light / System Default Switcher */}
+                          <div className="rounded-[26px] p-4 space-y-3 transition-colors duration-500" style={{ backgroundColor: palette.card }}>
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-medium" style={{ color: palette.textSecondary }}>
+                                Appearance
+                              </p>
+                              <span className="text-[11px]" style={{ color: palette.textMuted }}>
+                                {appearanceMode === 'system'
+                                  ? `System Default (${systemIsDark ? 'Dark' : 'Light'})`
+                                  : appearanceMode === 'dark'
+                                  ? 'Always Dark'
+                                  : 'Always Light'}
+                              </span>
                             </div>
+                            <SlidingPillGroup
+                              activeId={appearanceMode}
+                              className="grid grid-cols-3 gap-1 p-1 rounded-full"
+                              style={{ backgroundColor: palette.searchBg }}
+                              pillClassName="rounded-full"
+                              pillStyle={{
+                                backgroundColor: isDark ? '#FFFFFF' : '#111113',
+                                boxShadow: isDark
+                                  ? '0 4px 12px rgba(0,0,0,0.45)'
+                                  : '0 4px 12px rgba(17,17,19,0.22)',
+                              }}
+                            >
+                              {(
+                                [
+                                  { id: 'dark', label: 'Dark', icon: Moon },
+                                  { id: 'light', label: 'Light', icon: Sun },
+                                  { id: 'system', label: 'System', icon: MonitorSmartphone },
+                                ] as const
+                              ).map((opt) => {
+                                const Icon = opt.icon;
+                                const active = appearanceMode === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    data-pill-id={opt.id}
+                                    onClick={() => setAppearanceMode(opt.id)}
+                                    className="relative z-10 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-full text-xs font-semibold transition-colors duration-200 active:scale-95"
+                                    style={{
+                                      color: active
+                                        ? isDark
+                                          ? '#050505'
+                                          : '#FFFFFF'
+                                        : palette.textSecondary,
+                                    }}
+                                  >
+                                    <Icon className="w-3.5 h-3.5" />
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </SlidingPillGroup>
                           </div>
 
                           {/* 6 Glass Finishes */}
-                          <div className="rounded-[26px] p-4 space-y-3" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] p-4 space-y-3 transition-colors duration-500" style={{ backgroundColor: palette.card }}>
                             <p className="text-xs font-medium" style={{ color: palette.textSecondary }}>
                               Glass finishes
                             </p>
-                            <div className="grid grid-cols-2 gap-2.5">
+                            <SlidingPillGroup
+                              activeId={resolvedThemeId}
+                              className="grid grid-cols-2 gap-2.5"
+                              pillClassName="rounded-2xl"
+                              pillStyle={{
+                                boxShadow: `inset 0 0 0 2px ${palette.textPrimary}, 0 6px 18px rgba(0,0,0,0.22)`,
+                              }}
+                            >
                               {THEMES.map((theme) => {
-                                const active = preferences.themeId === theme.id;
+                                const active = resolvedThemeId === theme.id;
                                 return (
                                   <button
                                     key={theme.id}
                                     type="button"
-                                    onClick={() => onUpdate({ themeId: theme.id as ThemeId })}
-                                    className="p-3 rounded-2xl border text-left transition-all active:scale-[0.97]"
+                                    data-pill-id={theme.id}
+                                    onClick={() => {
+                                      onUpdate({
+                                        themeId: theme.id as ThemeId,
+                                        appearanceMode: theme.mode,
+                                      });
+                                      playSound('theme');
+                                      triggerHaptic('select');
+                                    }}
+                                    className="relative z-10 p-3 rounded-2xl text-left transition-transform active:scale-[0.97]"
                                     style={{
                                       backgroundColor: palette.searchBg,
-                                      borderColor: active ? palette.textPrimary : 'transparent',
                                     }}
                                   >
                                     <div className="flex items-center justify-between mb-2">
@@ -1098,17 +1230,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   </button>
                                 );
                               })}
-                            </div>
+                            </SlidingPillGroup>
                           </div>
 
                           {/* Glass Refraction */}
-                          <div className="rounded-[26px] p-4 space-y-3" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] p-4 space-y-3 transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
                             <p className="text-xs font-medium" style={{ color: palette.textSecondary }}>
                               Glass refraction intensity
                             </p>
-                            <div
-                              className="grid grid-cols-3 gap-1 p-1 rounded-2xl"
+                            <SlidingPillGroup
+                              activeId={preferences.glassIntensity}
+                              className="grid grid-cols-3 gap-1 p-1 rounded-full"
                               style={{ backgroundColor: palette.searchBg }}
+                              pillClassName="rounded-full"
+                              pillStyle={{
+                                backgroundColor: palette.card,
+                                boxShadow: isDark
+                                  ? 'inset 0 1px 0 rgba(255,255,255,0.16), 0 4px 10px rgba(0,0,0,0.35)'
+                                  : '0 3px 10px rgba(17,17,19,0.12)',
+                              }}
                             >
                               {(['subtle', 'balanced', 'ultra'] as const).map((level) => {
                                 const active = preferences.glassIntensity === level;
@@ -1116,14 +1256,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   <button
                                     key={level}
                                     type="button"
+                                    data-pill-id={level}
                                     onClick={() => {
                                       onUpdate({ glassIntensity: level });
                                       playSound('click');
                                       triggerHaptic('select');
                                     }}
-                                    className="py-2 rounded-xl text-xs font-semibold capitalize transition-colors"
+                                    className="relative z-10 py-2 rounded-full text-xs font-semibold capitalize transition-colors duration-200 active:scale-95"
                                     style={{
-                                      backgroundColor: active ? palette.card : 'transparent',
                                       color: active ? palette.textPrimary : palette.textSecondary,
                                     }}
                                   >
@@ -1131,20 +1271,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   </button>
                                 );
                               })}
-                            </div>
+                            </SlidingPillGroup>
                           </div>
                         </>
                       )}
 
                       {subPage === 'display' && (
                         <>
-                          <div className="rounded-[26px] p-4 space-y-3" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] p-4 space-y-3 transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
                             <p className="text-xs font-medium" style={{ color: palette.textSecondary }}>
                               Task row density
                             </p>
-                            <div
-                              className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl"
+                            <SlidingPillGroup
+                              activeId={preferences.density}
+                              className="grid grid-cols-2 gap-1.5 p-1 rounded-full"
                               style={{ backgroundColor: palette.searchBg }}
+                              pillClassName="rounded-full"
+                              pillStyle={{
+                                backgroundColor: palette.card,
+                                boxShadow: isDark
+                                  ? 'inset 0 1px 0 rgba(255,255,255,0.16), 0 4px 10px rgba(0,0,0,0.35)'
+                                  : '0 3px 10px rgba(17,17,19,0.12)',
+                              }}
                             >
                               {([
                                 { id: 'comfortable', label: 'Comfortable' },
@@ -1155,14 +1303,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   <button
                                     key={opt.id}
                                     type="button"
+                                    data-pill-id={opt.id}
                                     onClick={() => {
                                       onUpdate({ density: opt.id });
                                       playSound('click');
                                       triggerHaptic('select');
                                     }}
-                                    className="py-2.5 rounded-xl text-xs font-semibold transition-colors"
+                                    className="relative z-10 py-2.5 rounded-full text-xs font-semibold transition-colors duration-200 active:scale-95"
                                     style={{
-                                      backgroundColor: active ? palette.card : 'transparent',
                                       color: active ? palette.textPrimary : palette.textSecondary,
                                     }}
                                   >
@@ -1170,10 +1318,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   </button>
                                 );
                               })}
-                            </div>
+                            </SlidingPillGroup>
                           </div>
 
-                          <div className="rounded-[26px] overflow-hidden" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] overflow-hidden transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
                             <div
                               onClick={() => onUpdate({ reducedMotion: !preferences.reducedMotion })}
                               className="flex items-center justify-between gap-4 px-4 py-4 cursor-pointer"
@@ -1199,7 +1347,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       {subPage === 'sound' && (
                         <>
-                          <div className="rounded-[26px] overflow-hidden" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] overflow-hidden transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
                             <div className="flex items-center justify-between gap-3 px-4 py-4">
                               <div className="flex items-center gap-3 min-w-0">
                                 <Volume2 className="w-5 h-5 shrink-0" style={{ color: '#22c55e' }} />
@@ -1216,8 +1364,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => playSound('complete')}
-                                  className="text-xs px-2.5 py-1 rounded-full font-medium"
-                                  style={{ backgroundColor: palette.searchBg, color: palette.textSecondary }}
+                                  className="text-xs px-3 py-1 rounded-full glass-btn font-medium"
+                                  style={{ color: palette.textPrimary }}
                                 >
                                   Test
                                 </button>
@@ -1248,8 +1396,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => triggerHaptic('complete')}
-                                  className="text-xs px-2.5 py-1 rounded-full font-medium"
-                                  style={{ backgroundColor: palette.searchBg, color: palette.textSecondary }}
+                                  className="text-xs px-3 py-1 rounded-full glass-btn font-medium"
+                                  style={{ color: palette.textPrimary }}
                                 >
                                   Test
                                 </button>
@@ -1263,7 +1411,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                           </div>
 
-                          <div className="rounded-[26px] p-4" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] p-4 transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
                             <p className="text-xs leading-relaxed" style={{ color: palette.textSecondary }}>
                               Browser reminders status:{' '}
                               <span style={{ color: palette.textPrimary }}>
@@ -1282,7 +1430,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       {subPage === 'backups' && (
                         <div className="space-y-3">
-                          <div className="rounded-[26px] overflow-hidden" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] overflow-hidden transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
                             <button
                               type="button"
                               onClick={onExportJSON}
@@ -1352,7 +1500,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </p>
                           )}
 
-                          <div className="rounded-[26px] p-4 flex items-center gap-3" style={{ backgroundColor: palette.card }}>
+                          <div className="rounded-[26px] p-4 flex items-center gap-3 transition-colors duration-500 ease-out" style={{ backgroundColor: palette.card }}>
                             <RotateCcw className="w-4 h-4 shrink-0" style={{ color: palette.textMuted }} />
                             <p className="text-xs leading-relaxed" style={{ color: palette.textSecondary }}>
                               All tasks stay saved locally in your browser automatically, even offline.

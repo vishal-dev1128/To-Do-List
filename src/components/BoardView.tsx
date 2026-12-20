@@ -71,7 +71,7 @@ const BoardCard: React.FC<BoardCardProps> = ({
     <div
       ref={setNodeRef}
       style={style}
-      className={`rounded-2xl transition-shadow duration-150 ${isCompact ? 'p-2.5' : 'p-3.5'} ${
+      className={`rounded-2xl specular-surface luminous-tilt transition-shadow duration-150 ${isCompact ? 'p-2.5' : 'p-3.5'} ${
         isOverlay ? 'liquid-glass-strong shadow-2xl scale-[1.03]' : 'liquid-glass-subtle'
       }`}
     >
@@ -215,7 +215,7 @@ const BoardColumn: React.FC<ColumnProps> = ({
   return (
     <div
       ref={setNodeRef}
-      className="liquid-glass rounded-3xl p-3.5 flex flex-col min-h-[380px] snap-center shrink-0 w-[84vw] sm:w-[300px] lg:w-auto lg:flex-1 transition-[border-color,background-color] duration-150"
+      className="liquid-glass specular-surface rounded-3xl p-3.5 flex flex-col min-h-[380px] snap-center shrink-0 w-[84vw] sm:w-[300px] lg:w-auto lg:flex-1 transition-[border-color,background-color] duration-150"
       style={{
         borderColor: isOver ? 'var(--accent-ring)' : 'var(--border-glass)',
       }}
@@ -233,8 +233,8 @@ const BoardColumn: React.FC<ColumnProps> = ({
           type="button"
           onClick={() => setAdding((v) => !v)}
           aria-label={`Add task to ${STATUS_META[status].label}`}
-          className="flex items-center justify-center w-7 h-7 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-          style={{ color: 'var(--text-secondary)' }}
+          className="flex items-center justify-center w-8 h-8 rounded-full glass-btn"
+          style={{ color: 'var(--text-primary)' }}
         >
           <Plus className="w-4 h-4" />
         </button>

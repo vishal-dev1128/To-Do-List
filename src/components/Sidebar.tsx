@@ -21,6 +21,7 @@ import { matchesSavedFilter } from '../lib/savedFilters';
 import { playSound } from '../lib/audio';
 import { triggerHaptic } from '../lib/haptics';
 import { InsightsStrip } from './InsightsStrip';
+import { SlidingPillGroup } from './SlidingPillGroup';
 
 interface SidebarProps {
   scope: FilterScope;
@@ -139,7 +140,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Scrollable middle area: Views + Categories + Tags */}
-      <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 space-y-5">
+      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-0.5">
+        <SlidingPillGroup
+          activeId={isFocusView ? '__focus__' : scope}
+          scrollActiveIntoView
+          className="space-y-5"
+          pillClassName="rounded-xl"
+          pillStyle={{
+            backgroundColor: 'var(--accent-soft)',
+            boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+          }}
+        >
         {/* Views */}
         <nav className="space-y-1">
           {navItems.map((item) => {
@@ -148,14 +159,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={item.id}
                 type="button"
+                data-pill-id={item.id}
                 onClick={() => {
                   onSelectScope(item.id);
                   playSound('click');
                   triggerHaptic('select');
                 }}
-                className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-sm font-medium transition-colors"
+                className="relative z-10 w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-sm font-semibold transition-colors duration-200"
                 style={{
-                  backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
                   color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                 }}
               >
@@ -170,14 +181,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {onOpenFocus && (
             <button
               type="button"
+              data-pill-id="__focus__"
               onClick={() => {
                 onOpenFocus();
                 playSound('click');
                 triggerHaptic('select');
               }}
-              className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-sm font-medium transition-colors"
+              className="relative z-10 w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-sm font-semibold transition-colors duration-200"
               style={{
-                backgroundColor: isFocusView ? 'var(--accent-soft)' : 'transparent',
                 color: isFocusView ? 'var(--text-primary)' : 'var(--text-secondary)',
               }}
             >
@@ -207,8 +218,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onOpenNewFilter}
               aria-label="Create smart filter"
-              className="p-1 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-              style={{ color: 'var(--text-secondary)' }}
+              className="w-7 h-7 rounded-full glass-btn flex items-center justify-center"
+              style={{ color: 'var(--text-primary)' }}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -226,20 +237,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="space-y-0.5">
               {savedFilters.map((filter) => {
                 const fScope: FilterScope = `filter:${filter.id}`;
-                const active = scope === fScope;
+                const active = !isFocusView && scope === fScope;
                 const count = tasks.filter((t) => matchesSavedFilter(t, filter, today)).length;
                 return (
                   <div key={filter.id} className="group flex items-center gap-1">
                     <button
                       type="button"
+                      data-pill-id={fScope}
                       onClick={() => {
                         onSelectScope(active ? 'all' : fScope);
                         playSound('click');
                         triggerHaptic('select');
                       }}
-                      className="flex-1 min-w-0 flex items-center justify-between px-3 py-1.5 rounded-xl text-sm transition-colors"
+                      className="relative z-10 flex-1 min-w-0 flex items-center justify-between px-3 py-1.5 rounded-xl text-sm font-semibold transition-colors duration-200"
                       style={{
-                        backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
                         color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                       }}
                     >
@@ -253,7 +264,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       type="button"
                       onClick={() => onDeleteSavedFilter(filter.id)}
                       aria-label={`Delete filter ${filter.name}`}
-                      className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-400 transition-all"
+                      className="relative z-10 p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-400 transition-all"
                       style={{ color: 'var(--text-muted)' }}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -275,8 +286,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => setAddingCat((v) => !v)}
               aria-label="Add category"
-              className="p-1 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-              style={{ color: 'var(--text-secondary)' }}
+              className="w-7 h-7 rounded-full glass-btn flex items-center justify-center"
+              style={{ color: 'var(--text-primary)' }}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -317,8 +328,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
                 <button
                   type="submit"
-                  className="text-xs font-medium px-2 py-1 rounded-md"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                  className="text-xs font-semibold px-3 py-1 rounded-full glass-btn-accent"
                 >
                   Add
                 </button>
@@ -329,20 +339,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="space-y-0.5">
             {categories.map((cat) => {
               const catScope: FilterScope = `category:${cat.id}`;
-              const active = scope === catScope;
+              const active = !isFocusView && scope === catScope;
               const count = tasks.filter((t) => t.status !== 'done' && t.categoryId === cat.id).length;
               return (
                 <div key={cat.id} className="group flex items-center gap-1">
                   <button
                     type="button"
+                    data-pill-id={catScope}
                     onClick={() => {
                       onSelectScope(catScope);
                       playSound('click');
                       triggerHaptic('select');
                     }}
-                    className="flex-1 min-w-0 flex items-center justify-between px-3 py-1.5 rounded-xl text-sm transition-colors"
+                    className="relative z-10 flex-1 min-w-0 flex items-center justify-between px-3 py-1.5 rounded-xl text-sm font-semibold transition-colors duration-200"
                     style={{
-                      backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
                       color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                     }}
                   >
@@ -360,7 +370,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       type="button"
                       onClick={() => onDeleteCategory(cat.id)}
                       aria-label={`Delete ${cat.name}`}
-                      className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-400 transition-all"
+                      className="relative z-10 p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-400 transition-all"
                       style={{ color: 'var(--text-muted)' }}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -381,19 +391,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="space-y-0.5">
               {allTags.slice(0, 12).map(({ tag, count }) => {
                 const tagScope: FilterScope = `tag:${tag}`;
-                const active = scope === tagScope;
+                const active = !isFocusView && scope === tagScope;
                 return (
                   <button
                     key={tag}
                     type="button"
+                    data-pill-id={tagScope}
                     onClick={() => {
                       onSelectScope(active ? 'all' : tagScope);
                       playSound('click');
                       triggerHaptic('select');
                     }}
-                    className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-sm transition-colors"
+                    className="relative z-10 w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-sm font-semibold transition-colors duration-200"
                     style={{
-                      backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
                       color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
                     }}
                   >
@@ -408,6 +418,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         )}
+        </SlidingPillGroup>
       </div>
 
       {/* Weekly Streak & Completion Chart */}

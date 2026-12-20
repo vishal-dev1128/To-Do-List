@@ -18,15 +18,22 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { AmbientSound, PomodoroPhase, PomodoroSettings, Task } from '../types';
+import type { AmbientSound, PomodoroPhase, PomodoroPreset, PomodoroSettings, Task } from '../types';
 import { AMBIENT_PRESETS } from '../lib/ambientAudio';
-import { formatClock, PHASE_LABELS, type BreakReminder } from '../hooks/usePomodoro';
+import {
+  BUILT_IN_POMODORO_PRESETS,
+  formatClock,
+  PHASE_LABELS,
+  type BreakReminder,
+} from '../hooks/usePomodoro';
 import { PriorityIndicator } from './PriorityBadge';
 import { playSound } from '../lib/audio';
 import { triggerHaptic } from '../lib/haptics';
+import { SlidingPillGroup } from './SlidingPillGroup';
 
 interface PomodoroController {
   settings: PomodoroSettings;
+  customPresets: PomodoroPreset[];
   phase: PomodoroPhase;
   duration: number;
   remaining: number;
@@ -44,6 +51,14 @@ interface PomodoroController {
   selectAmbient: (sound: AmbientSound) => void;
   changeVolume: (volume: number) => void;
   updateSettings: (patch: Partial<PomodoroSettings>) => void;
+  applyPreset: (preset: Pick<PomodoroPreset, 'focusMinutes' | 'shortBreakMinutes' | 'longBreakMinutes'>) => void;
+  addCustomPreset: (input: {
+    label?: string;
+    focusMinutes: number;
+    shortBreakMinutes: number;
+    longBreakMinutes: number;
+  }) => PomodoroPreset;
+  removeCustomPreset: (id: string) => void;
   setLinkedTaskId: (taskId: string | null) => void;
   dismissReminder: () => void;
   startFromReminder: () => void;
@@ -52,6 +67,8 @@ interface PomodoroController {
 interface PomodoroViewProps {
   pomodoro: PomodoroController;
   tasks: Task[];
+  zenOpen?: boolean;
+  onZenOpenChange?: (open: boolean) => void;
   onToggleComplete: (taskId: string) => void;
   onToggleSubtask: (taskId: string, subtaskId: string) => void;
   onSelectTask: (taskId: string) => void;
@@ -81,8 +98,8 @@ const Stepper: React.FC<{
         }}
         disabled={value <= min}
         aria-label={`Decrease ${label}`}
-        className="w-7 h-7 rounded-full border flex items-center justify-center disabled:opacity-35 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors"
-        style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-primary)' }}
+        className="w-8 h-8 rounded-full glass-btn flex items-center justify-center disabled:opacity-35"
+        style={{ color: 'var(--text-primary)' }}
       >
         <Minus className="w-3.5 h-3.5" />
       </button>
@@ -98,8 +115,8 @@ const Stepper: React.FC<{
         }}
         disabled={value >= max}
         aria-label={`Increase ${label}`}
-        className="w-7 h-7 rounded-full border flex items-center justify-center disabled:opacity-35 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors"
-        style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-primary)' }}
+        className="w-8 h-8 rounded-full glass-btn flex items-center justify-center disabled:opacity-35"
+        style={{ color: 'var(--text-primary)' }}
       >
         <Plus className="w-3.5 h-3.5" />
       </button>
@@ -154,13 +171,68 @@ const ToggleRow: React.FC<{
 export const PomodoroView: React.FC<PomodoroViewProps> = ({
   pomodoro,
   tasks,
+  zenOpen: controlledZenOpen,
+  onZenOpenChange,
   onToggleComplete,
   onToggleSubtask,
   onSelectTask,
 }) => {
   const [showSettings, setShowSettings] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
-  const [zenOpen, setZenOpen] = useState(false);
+  const [showCustomPresetBuilder, setShowCustomPresetBuilder] = useState(false);
+  const [customLabel, setCustomLabel] = useState('');
+  const [customFocus, setCustomFocus] = useState(pomodoro.settings.focusMinutes);
+  const [customShortBreak, setCustomShortBreak] = useState(pomodoro.settings.shortBreakMinutes);
+  const [customLongBreak, setCustomLongBreak] = useState(pomodoro.settings.longBreakMinutes);
+  const [internalZenOpen, setInternalZenOpen] = useState(false);
+  const zenOpen = controlledZenOpen ?? internalZenOpen;
+  const setZenOpen = (next: boolean) => {
+    setInternalZenOpen(next);
+    onZenOpenChange?.(next);
+  };
+
+  const allPresets = useMemo(
+    () => [...BUILT_IN_POMODORO_PRESETS, ...pomodoro.customPresets],
+    [pomodoro.customPresets]
+  );
+
+  const activePresetId = useMemo(() => {
+    const match = allPresets.find(
+      (p) =>
+        p.focusMinutes === pomodoro.settings.focusMinutes &&
+        p.shortBreakMinutes === pomodoro.settings.shortBreakMinutes &&
+        p.longBreakMinutes === pomodoro.settings.longBreakMinutes
+    );
+    return match?.id ?? null;
+  }, [
+    allPresets,
+    pomodoro.settings.focusMinutes,
+    pomodoro.settings.shortBreakMinutes,
+    pomodoro.settings.longBreakMinutes,
+  ]);
+
+  const openCustomBuilder = () => {
+    if (!showCustomPresetBuilder) {
+      setCustomFocus(pomodoro.settings.focusMinutes);
+      setCustomShortBreak(pomodoro.settings.shortBreakMinutes);
+      setCustomLongBreak(pomodoro.settings.longBreakMinutes);
+      setCustomLabel('');
+    }
+    setShowCustomPresetBuilder((v) => !v);
+    playSound('click');
+  };
+
+  const handleSaveCustomPreset = (e: React.FormEvent) => {
+    e.preventDefault();
+    pomodoro.addCustomPreset({
+      label: customLabel,
+      focusMinutes: customFocus,
+      shortBreakMinutes: customShortBreak,
+      longBreakMinutes: customLongBreak,
+    });
+    setShowCustomPresetBuilder(false);
+    setCustomLabel('');
+  };
 
   const openTasks = useMemo(() => tasks.filter((t) => t.status !== 'done'), [tasks]);
   const linkedTask = useMemo(
@@ -321,15 +393,15 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
               <button
                 type="button"
                 onClick={pomodoro.dismissReminder}
-                className="h-9 px-3.5 rounded-full text-xs font-medium border hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
-                style={{ borderColor: 'var(--border-glass)', color: 'var(--text-secondary)' }}
+                className="h-9 px-3.5 rounded-full glass-btn text-xs font-medium"
+                style={{ color: 'var(--text-primary)' }}
               >
                 Later
               </button>
               <button
                 type="button"
                 onClick={pomodoro.startFromReminder}
-                className="h-9 px-4 rounded-full text-xs font-semibold transition-transform active:scale-95 whitespace-nowrap"
+                className="h-9 px-4 rounded-full glass-btn-accent text-xs font-semibold whitespace-nowrap"
                 style={{
                   backgroundColor: pomodoro.reminder.type === 'take_break' ? '#10b981' : 'var(--accent)',
                   color: pomodoro.reminder.type === 'take_break' ? '#04120b' : 'var(--accent-contrast)',
@@ -346,14 +418,20 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-        className="liquid-glass rounded-[30px] p-5 sm:p-8 flex flex-col items-center gap-6 relative"
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+        className="liquid-glass specular-surface rounded-[30px] p-5 sm:p-8 flex flex-col items-center gap-6 relative"
       >
         {/* Top utility row: Mode Switcher + Settings/Zen */}
         <div className="w-full flex items-center justify-between gap-3">
-          <div
+          <SlidingPillGroup
+            activeId={pomodoro.phase}
             className="inline-flex items-center p-1 rounded-full border mx-auto sm:mx-0"
             style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-glass)' }}
+            pillClassName="rounded-full transition-colors duration-200"
+            pillStyle={{
+              backgroundColor: pomodoro.phase === 'focus' ? 'var(--accent)' : '#10b981',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.28)',
+            }}
           >
             {(
               [
@@ -367,8 +445,9 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                 <button
                   key={item.id}
                   type="button"
+                  data-pill-id={item.id}
                   onClick={() => pomodoro.selectPhase(item.id)}
-                  className="relative px-3 sm:px-3.5 h-8 rounded-full text-xs font-medium whitespace-nowrap transition-colors"
+                  className="relative z-10 px-3 sm:px-3.5 h-8 rounded-full text-xs font-semibold whitespace-nowrap transition-colors duration-200 active:scale-95"
                   style={{
                     color: active
                       ? item.id === 'focus'
@@ -377,21 +456,11 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                       : 'var(--text-secondary)',
                   }}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="pomo-mode-pill"
-                      transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-                      className="absolute inset-0 rounded-full"
-                      style={{
-                        backgroundColor: item.id === 'focus' ? 'var(--accent)' : '#10b981',
-                      }}
-                    />
-                  )}
-                  <span className="relative z-10">{item.label}</span>
+                  {item.label}
                 </button>
               );
             })}
-          </div>
+          </SlidingPillGroup>
 
           <div className="hidden sm:flex items-center gap-1.5 shrink-0">
             <button
@@ -401,11 +470,10 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                 playSound('click');
               }}
               aria-label="Timer settings"
-              className="w-9 h-9 rounded-full border flex items-center justify-center transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+              className="w-9 h-9 rounded-full glass-btn flex items-center justify-center"
               style={{
-                backgroundColor: showSettings ? 'var(--accent-soft)' : 'transparent',
-                borderColor: showSettings ? 'var(--accent-ring)' : 'var(--border-glass)',
                 color: showSettings ? 'var(--text-primary)' : 'var(--text-secondary)',
+                borderColor: showSettings ? 'var(--accent-ring)' : undefined,
               }}
             >
               <SlidersHorizontal className="w-4 h-4" />
@@ -417,8 +485,8 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                 playSound('click');
               }}
               aria-label="Open Zen fullscreen timer"
-              className="w-9 h-9 rounded-full border flex items-center justify-center transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-              style={{ borderColor: 'var(--border-glass)', color: 'var(--text-secondary)' }}
+              className="w-9 h-9 rounded-full glass-btn flex items-center justify-center"
+              style={{ color: 'var(--text-primary)' }}
             >
               <Maximize2 className="w-4 h-4" />
             </button>
@@ -434,8 +502,8 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
             type="button"
             onClick={pomodoro.reset}
             aria-label="Reset timer"
-            className="w-12 h-12 rounded-full border flex items-center justify-center hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-95 transition-all"
-            style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-secondary)' }}
+            className="w-12 h-12 rounded-full glass-btn flex items-center justify-center"
+            style={{ color: 'var(--text-primary)' }}
           >
             <RotateCcw className="w-[18px] h-[18px]" />
           </button>
@@ -444,7 +512,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
             type="button"
             whileTap={{ scale: 0.95 }}
             onClick={pomodoro.toggle}
-            className="h-12 px-8 rounded-full inline-flex items-center gap-2 text-sm font-semibold shadow-lg transition-opacity hover:opacity-92"
+            className="h-12 px-8 rounded-full glass-btn-accent inline-flex items-center gap-2 text-sm font-semibold"
             style={{
               backgroundColor: isBreak ? '#10b981' : 'var(--accent)',
               color: isBreak ? '#04120b' : 'var(--accent-contrast)',
@@ -468,8 +536,8 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
             onClick={pomodoro.skip}
             aria-label={isBreak ? 'Skip to focus' : 'Skip to break'}
             title={isBreak ? 'Skip to focus' : 'Skip to break'}
-            className="w-12 h-12 rounded-full border flex items-center justify-center hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:scale-95 transition-all"
-            style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-secondary)' }}
+            className="w-12 h-12 rounded-full glass-btn flex items-center justify-center"
+            style={{ color: 'var(--text-primary)' }}
           >
             <SkipForward className="w-[18px] h-[18px]" />
           </button>
@@ -514,6 +582,188 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
           </div>
         </div>
 
+        {/* Duration Presets (e.g. 25/5, 50/10, 90/20 + Custom) */}
+        <div className="w-full flex flex-col items-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-center gap-2 max-w-full">
+            <SlidingPillGroup
+              activeId={activePresetId}
+              aria-label="Focus and break duration presets"
+              className="inline-flex flex-wrap items-center justify-center gap-0.5 p-1 rounded-[22px] sm:rounded-full border max-w-full"
+              style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-glass)' }}
+              pillClassName="rounded-full transition-colors duration-200"
+              pillStyle={{
+                backgroundColor: isBreak ? '#10b981' : 'var(--accent)',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.28)',
+              }}
+            >
+              {allPresets.map((preset) => {
+                const active = activePresetId === preset.id;
+                const ratio = `${preset.focusMinutes}/${preset.shortBreakMinutes}`;
+                const showName = preset.label && preset.label !== ratio;
+                return (
+                  <div
+                    key={preset.id}
+                    data-pill-id={preset.id}
+                    className="relative z-10 inline-flex items-center rounded-full shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => pomodoro.applyPreset(preset)}
+                      title={`${preset.label}: ${preset.focusMinutes}m focus · ${preset.shortBreakMinutes}m short break · ${preset.longBreakMinutes}m long break`}
+                      className={`h-9 ${
+                        preset.isCustom ? 'pl-3.5 pr-7' : 'px-3 sm:px-3.5'
+                      } rounded-full text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition-colors duration-200 active:scale-95`}
+                      style={{
+                        color: active
+                          ? isBreak
+                            ? '#04120b'
+                            : 'var(--accent-contrast)'
+                          : 'var(--text-secondary)',
+                      }}
+                    >
+                      <span className="font-mono-num">{ratio}</span>
+                      {showName && (
+                        <span
+                          className="text-[11px] font-medium"
+                          style={{ opacity: active ? 0.85 : 0.72 }}
+                        >
+                          {preset.label}
+                        </span>
+                      )}
+                    </button>
+                    {preset.isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => pomodoro.removeCustomPreset(preset.id)}
+                        aria-label={`Delete ${preset.label} preset`}
+                        className="absolute right-1.5 w-5 h-5 rounded-full flex items-center justify-center transition-opacity opacity-70 hover:opacity-100"
+                        style={{
+                          color: active
+                            ? isBreak
+                              ? '#04120b'
+                              : 'var(--accent-contrast)'
+                            : 'var(--text-muted)',
+                        }}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </SlidingPillGroup>
+
+            <button
+              type="button"
+              onClick={openCustomBuilder}
+              aria-expanded={showCustomPresetBuilder}
+              className="h-10 px-3.5 rounded-full glass-btn text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              style={{
+                color: showCustomPresetBuilder ? 'var(--text-primary)' : 'var(--text-secondary)',
+                borderColor: showCustomPresetBuilder ? 'var(--accent-ring)' : undefined,
+              }}
+            >
+              <Plus className={`w-3.5 h-3.5 transition-transform duration-200 ${showCustomPresetBuilder ? 'rotate-45' : ''}`} />
+              <span>Custom</span>
+            </button>
+          </div>
+
+          <AnimatePresence initial={false}>
+            {showCustomPresetBuilder && (
+              <motion.form
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                onSubmit={handleSaveCustomPreset}
+                className="w-full max-w-lg overflow-hidden"
+              >
+                <div
+                  className="p-4 rounded-[22px] border space-y-3"
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-glass)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      New focus / break preset
+                    </span>
+                    <span className="text-[11px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+                      {customFocus}/{customShortBreak} · {customLongBreak}m long
+                    </span>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={customLabel}
+                    onChange={(e) => setCustomLabel(e.target.value)}
+                    maxLength={24}
+                    placeholder={`Preset name (optional, defaults to ${customFocus}/${customShortBreak})`}
+                    className="w-full h-10 px-3.5 rounded-xl border text-xs outline-none transition-colors"
+                    style={{
+                      backgroundColor: 'var(--bg-glass)',
+                      borderColor: 'var(--border-glass-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+
+                  <div className="divide-y" style={{ borderColor: 'var(--border-glass)' }}>
+                    <Stepper
+                      label="Focus duration"
+                      value={customFocus}
+                      unit="m"
+                      min={5}
+                      max={120}
+                      step={5}
+                      onChange={setCustomFocus}
+                    />
+                    <Stepper
+                      label="Short break"
+                      value={customShortBreak}
+                      unit="m"
+                      min={1}
+                      max={45}
+                      step={1}
+                      onChange={setCustomShortBreak}
+                    />
+                    <Stepper
+                      label="Long break"
+                      value={customLongBreak}
+                      unit="m"
+                      min={5}
+                      max={60}
+                      step={5}
+                      onChange={setCustomLongBreak}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomPresetBuilder(false)}
+                      className="h-9 px-4 rounded-full glass-btn text-xs font-medium whitespace-nowrap"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="h-9 px-4 rounded-full glass-btn-accent text-xs font-semibold whitespace-nowrap"
+                      style={{
+                        backgroundColor: 'var(--accent)',
+                        color: 'var(--accent-contrast)',
+                      }}
+                    >
+                      Save & Apply
+                    </button>
+                  </div>
+                </div>
+              </motion.form>
+            )}
+          </AnimatePresence>
+        </div>
+
         {/* Mobile settings / Zen buttons */}
         <div className="flex sm:hidden items-center gap-2 pt-1">
           <button
@@ -522,11 +772,10 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
               setShowSettings((v) => !v);
               playSound('click');
             }}
-            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs font-medium border"
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full glass-btn text-xs font-medium"
             style={{
-              backgroundColor: showSettings ? 'var(--accent-soft)' : 'transparent',
-              borderColor: 'var(--border-glass)',
-              color: 'var(--text-secondary)',
+              color: showSettings ? 'var(--text-primary)' : 'var(--text-secondary)',
+              borderColor: showSettings ? 'var(--accent-ring)' : undefined,
             }}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -538,8 +787,8 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
               setZenOpen(true);
               playSound('click');
             }}
-            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs font-medium border"
-            style={{ borderColor: 'var(--border-glass)', color: 'var(--text-secondary)' }}
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full glass-btn text-xs font-medium"
+            style={{ color: 'var(--text-primary)' }}
           >
             <Maximize2 className="w-3.5 h-3.5" />
             Zen
@@ -566,7 +815,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                     value={pomodoro.settings.focusMinutes}
                     unit="m"
                     min={5}
-                    max={90}
+                    max={120}
                     step={5}
                     onChange={(v) => pomodoro.updateSettings({ focusMinutes: v })}
                   />
@@ -575,7 +824,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                     value={pomodoro.settings.shortBreakMinutes}
                     unit="m"
                     min={1}
-                    max={30}
+                    max={45}
                     onChange={(v) => pomodoro.updateSettings({ shortBreakMinutes: v })}
                   />
                   <Stepper
@@ -583,7 +832,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                     value={pomodoro.settings.longBreakMinutes}
                     unit="m"
                     min={5}
-                    max={45}
+                    max={60}
                     step={5}
                     onChange={(v) => pomodoro.updateSettings({ longBreakMinutes: v })}
                   />
@@ -636,7 +885,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
       {/* Bottom 2-Column Row: Ambient Soundscapes + Active Task Anchor */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Ambient Productivity Soundscapes */}
-        <div className="liquid-glass rounded-[26px] p-5 space-y-4">
+        <div className="liquid-glass specular-surface rounded-[26px] p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               {pomodoro.ambient === 'off' ? (
@@ -669,19 +918,28 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-4 gap-2">
+          <SlidingPillGroup
+            activeId={pomodoro.ambient}
+            className="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-4 gap-2"
+            pillClassName="rounded-2xl"
+            pillStyle={{
+              backgroundColor: 'var(--accent)',
+              boxShadow: '0 6px 16px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.3)',
+            }}
+          >
             {AMBIENT_PRESETS.map((preset) => {
               const active = pomodoro.ambient === preset.id;
               return (
                 <button
                   key={preset.id}
                   type="button"
+                  data-pill-id={preset.id}
                   onClick={() => pomodoro.selectAmbient(preset.id)}
                   title={preset.detail}
-                  className="relative h-11 px-2.5 rounded-2xl text-xs font-medium border flex items-center justify-center gap-1.5 transition-all active:scale-95"
+                  className="relative z-10 h-11 px-2.5 rounded-2xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors duration-200 active:scale-95"
                   style={{
-                    backgroundColor: active ? 'var(--accent)' : 'var(--bg-input)',
-                    borderColor: active ? 'var(--accent)' : 'var(--border-glass)',
+                    backgroundColor: active ? 'transparent' : 'var(--bg-input)',
+                    borderColor: active ? 'transparent' : 'var(--border-glass)',
                     color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
                   }}
                 >
@@ -711,7 +969,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                 </button>
               );
             })}
-          </div>
+          </SlidingPillGroup>
 
           <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             {AMBIENT_PRESETS.find((p) => p.id === pomodoro.ambient)?.detail ?? 'Offline synthesized audio'}
@@ -722,7 +980,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
         </div>
 
         {/* Linked Task Focus Anchor */}
-        <div className="liquid-glass rounded-[26px] p-5 space-y-3.5">
+        <div className="liquid-glass specular-surface rounded-[26px] p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
               Working on
@@ -881,8 +1139,8 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                   type="button"
                   onClick={() => setZenOpen(false)}
                   aria-label="Exit Zen mode"
-                  className="absolute top-6 right-6 w-11 h-11 rounded-full border flex items-center justify-center hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
-                  style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-primary)' }}
+                  className="absolute top-6 right-6 w-11 h-11 rounded-full glass-btn flex items-center justify-center"
+                  style={{ color: 'var(--text-primary)' }}
                 >
                   <Minimize2 className="w-4 h-4" />
                 </button>
@@ -910,8 +1168,8 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                       type="button"
                       onClick={pomodoro.reset}
                       aria-label="Reset timer"
-                      className="w-12 h-12 rounded-full border flex items-center justify-center"
-                      style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-secondary)' }}
+                      className="w-12 h-12 rounded-full glass-btn flex items-center justify-center"
+                      style={{ color: 'var(--text-primary)' }}
                     >
                       <RotateCcw className="w-5 h-5" />
                     </button>
@@ -919,7 +1177,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                       type="button"
                       whileTap={{ scale: 0.94 }}
                       onClick={pomodoro.toggle}
-                      className="h-13 px-9 rounded-full inline-flex items-center gap-2 text-sm font-semibold"
+                      className="h-13 px-9 rounded-full glass-btn-accent inline-flex items-center gap-2 text-sm font-semibold"
                       style={{
                         backgroundColor: isBreak ? '#10b981' : 'var(--accent)',
                         color: isBreak ? '#04120b' : 'var(--accent-contrast)',
@@ -932,8 +1190,8 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                       type="button"
                       onClick={pomodoro.skip}
                       aria-label="Skip phase"
-                      className="w-12 h-12 rounded-full border flex items-center justify-center"
-                      style={{ borderColor: 'var(--border-glass-strong)', color: 'var(--text-secondary)' }}
+                      className="w-12 h-12 rounded-full glass-btn flex items-center justify-center"
+                      style={{ color: 'var(--text-primary)' }}
                     >
                       <SkipForward className="w-5 h-5" />
                     </button>

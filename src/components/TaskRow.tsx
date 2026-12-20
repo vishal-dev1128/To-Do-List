@@ -7,12 +7,15 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   GripVertical,
+  Pin,
   Play,
   Repeat,
   Trash2,
 } from 'lucide-react';
-import type { Category, RowDensity, Task } from '../types';
+import type { Category, RowDensity, Task, TimeBlock } from '../types';
+import { formatDurationLabel, formatMinuteLabel } from '../hooks/useDailyPlan';
 import { formatDueDate, formatReminder, RECURRENCE_LABELS } from '../lib/quickParse';
 import { PriorityIndicator } from './PriorityBadge';
 import { useSpecular } from '../hooks/useSpecular';
@@ -24,11 +27,14 @@ interface TaskRowProps {
   category?: Category;
   isSelected: boolean;
   isFocused?: boolean;
+  isTopThree?: boolean;
+  timeBlock?: TimeBlock | null;
   density?: RowDensity;
   onSelect: (taskId: string) => void;
   onToggleComplete: (taskId: string) => void;
   onToggleSubtask: (taskId: string, subtaskId: string) => void;
   onFilterTag?: (tag: string) => void;
+  onToggleTopThree?: (taskId: string) => void;
   onFocus: (taskId: string) => void;
   onDelete: (taskId: string) => void;
   isOverlay?: boolean;
@@ -41,11 +47,14 @@ export const TaskRow: React.FC<TaskRowProps> = ({
   category,
   isSelected,
   isFocused = false,
+  isTopThree = false,
+  timeBlock = null,
   density = 'comfortable',
   onSelect,
   onToggleComplete,
   onToggleSubtask,
   onFilterTag,
+  onToggleTopThree,
   onFocus,
   onDelete,
   isOverlay = false,
@@ -142,7 +151,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
     <div
       ref={setNodeRef}
       style={style}
-      className="relative rounded-2xl overflow-hidden touch-pan-y"
+      className="task-row-container relative rounded-2xl overflow-hidden touch-pan-y"
     >
       {/* Mobile Swipe Reveal Backdrops */}
       {swiping && (
@@ -192,8 +201,11 @@ export const TaskRow: React.FC<TaskRowProps> = ({
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
         style={{
-          transform: swipeX !== 0 ? `translate3d(${swipeX}px, 0, 0)` : undefined,
-          transition: swiping ? 'none' : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+          transform:
+            swipeX !== 0
+              ? `translate3d(${swipeX}px, 0, 0) rotate(${(swipeX * 0.015).toFixed(2)}deg)`
+              : undefined,
+          transition: swiping ? 'none' : 'transform 340ms cubic-bezier(0.22, 1.32, 0.36, 1)',
         }}
         className={`group specular-surface rounded-2xl transition-[background-color,border-color,box-shadow] duration-150 ${
           isOverlay ? 'liquid-glass-strong scale-[1.015] shadow-2xl' : 'liquid-glass-subtle'
@@ -296,6 +308,26 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                 style={{ color: 'var(--text-muted)' }}
               >
                 <PriorityIndicator priority={task.priority} />
+                {isTopThree && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold whitespace-nowrap" style={{ color: 'var(--accent)' }}>
+                      Top 3
+                    </span>
+                  </>
+                )}
+                {timeBlock && !isDone && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className="inline-flex items-center gap-1 font-mono-num whitespace-nowrap"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Clock className="w-3 h-3" />
+                      {formatMinuteLabel(timeBlock.startMinute)} · {formatDurationLabel(timeBlock.durationMinutes)}
+                    </span>
+                  </>
+                )}
                 {category && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -395,6 +427,14 @@ export const TaskRow: React.FC<TaskRowProps> = ({
           {/* Compact inline metadata on right */}
           {isCompact && (
             <div className="hidden sm:flex items-center gap-2.5 text-[11px] font-mono-num shrink-0" style={{ color: 'var(--text-muted)' }}>
+              {isTopThree && (
+                <span className="font-semibold" style={{ color: 'var(--accent)' }}>
+                  Top 3
+                </span>
+              )}
+              {timeBlock && !isDone && (
+                <span>{formatMinuteLabel(timeBlock.startMinute)}</span>
+              )}
               {task.recurrence !== 'none' && <Repeat className="w-3 h-3" />}
               {reminder.label && !isDone && <Bell className="w-3 h-3" />}
               {totalSubs > 0 && <span>{doneSubs}/{totalSubs}</span>}
@@ -408,7 +448,7 @@ export const TaskRow: React.FC<TaskRowProps> = ({
           )}
 
           {/* Right actions */}
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {totalSubs > 0 && (
               <button
                 type="button"
@@ -419,16 +459,34 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                   setExpanded((v) => !v);
                 }}
                 aria-label={expanded ? 'Collapse subtasks' : 'Expand subtasks'}
-                className={`flex items-center justify-center rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors ${
-                  isCompact ? 'min-w-[28px] min-h-[28px]' : 'min-w-[36px] min-h-[36px]'
+                className={`flex items-center justify-center rounded-full glass-btn ${
+                  isCompact ? 'w-7 h-7' : 'w-8 h-8'
                 }`}
-                style={{ color: 'var(--text-secondary)' }}
+                style={{ color: 'var(--text-primary)' }}
               >
                 {expanded ? (
                   <ChevronDown className="w-4 h-4" />
                 ) : (
                   <ChevronRight className="w-4 h-4" />
                 )}
+              </button>
+            )}
+            {onToggleTopThree && !isDone && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleTopThree(task.id);
+                }}
+                aria-label={isTopThree ? 'Unpin from Top 3' : 'Pin to Today Top 3'}
+                className={`hidden sm:flex items-center justify-center w-8 h-8 rounded-full transition-opacity ${
+                  isTopThree
+                    ? 'glass-btn-accent opacity-100'
+                    : 'glass-btn opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                }`}
+                style={isTopThree ? undefined : { color: 'var(--text-secondary)' }}
+              >
+                <Pin className="w-3.5 h-3.5" />
               </button>
             )}
             <button
@@ -438,8 +496,8 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                 onFocus(task.id);
               }}
               aria-label="Start focus session"
-              className="hidden sm:flex items-center justify-center min-w-[32px] min-h-[32px] rounded-xl opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-all"
-              style={{ color: 'var(--text-secondary)' }}
+              className="hidden sm:flex items-center justify-center w-8 h-8 rounded-full glass-btn opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+              style={{ color: 'var(--text-primary)' }}
             >
               <Play className="w-3.5 h-3.5" />
             </button>
@@ -450,8 +508,8 @@ export const TaskRow: React.FC<TaskRowProps> = ({
                 onDelete(task.id);
               }}
               aria-label="Delete task"
-              className="hidden sm:flex items-center justify-center min-w-[32px] min-h-[32px] rounded-xl opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-red-500/15 hover:text-red-400 transition-all"
-              style={{ color: 'var(--text-muted)' }}
+              className="hidden sm:flex items-center justify-center w-8 h-8 rounded-full glass-btn opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-red-400"
+              style={{ color: 'var(--text-secondary)' }}
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>

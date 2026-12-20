@@ -1,5 +1,7 @@
 export type ThemeId = 'aurora' | 'glacier' | 'obsidian' | 'quartz' | 'ocean' | 'rose';
 
+export type AppearanceMode = 'system' | 'dark' | 'light';
+
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
 
 export type Priority = 'urgent' | 'high' | 'medium' | 'low';
@@ -9,6 +11,8 @@ export type RecurrenceRule = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly
 export type RowDensity = 'comfortable' | 'compact';
 
 export type ViewMode = 'list' | 'board' | 'calendar' | 'focus';
+
+export type CalendarSubMode = 'month' | 'day' | 'timeline';
 
 export type SortMode = 'manual' | 'priority' | 'due' | 'created';
 
@@ -27,6 +31,15 @@ export interface PomodoroSettings {
   autoStartFocus: boolean;
   breakReminders: boolean;
   pauseAudioOnBreak: boolean;
+}
+
+export interface PomodoroPreset {
+  id: string;
+  label: string;
+  focusMinutes: number;
+  shortBreakMinutes: number;
+  longBreakMinutes: number;
+  isCustom?: boolean;
 }
 
 export interface SavedFilter {
@@ -86,6 +99,7 @@ export interface Category {
 
 export interface AppPreferences {
   themeId: ThemeId;
+  appearanceMode: AppearanceMode;
   soundEnabled: boolean;
   hapticsEnabled: boolean;
   reducedMotion: boolean;
@@ -112,3 +126,19 @@ export interface ThemeMeta {
   metaColor: string;
   swatches: [string, string, string];
 }
+
+export interface TimeBlock {
+  id: string;
+  taskId: string;
+  date: string; // YYYY-MM-DD
+  startMinute: number; // minutes from midnight (0..1410)
+  durationMinutes: number; // 15..360
+}
+
+export interface DailyPlanEntry {
+  date: string; // YYYY-MM-DD
+  topThreeIds: string[];
+  intention: string;
+  completedRitualAt: number | null;
+}
+

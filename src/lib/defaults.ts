@@ -3,6 +3,7 @@ import { dateToISO, todayISO, tomorrowISO } from './quickParse';
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
   themeId: 'obsidian',
+  appearanceMode: 'system',
   soundEnabled: true,
   hapticsEnabled: true,
   reducedMotion: false,
